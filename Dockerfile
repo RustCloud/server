@@ -42,12 +42,12 @@ RUN for dir in apps/*/; do \
 
 # 4. Tools of the media engine: our own static ffmpeg and ffprobe, only with what
 #    the engine uses (see docker/build-ffmpeg.sh). Cached unless the script changes.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS media
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS media
 COPY docker/build-ffmpeg.sh /build-ffmpeg.sh
 RUN PREFIX=/opt/ffmpeg sh /build-ffmpeg.sh
 
 # 5. Runtime
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 LABEL org.opencontainers.image.licenses="AGPL-3.0-or-later"
 RUN adduser -D -H -u 10001 rustcloud && mkdir /data && chown rustcloud /data
 COPY --from=server /rustcloud /usr/local/bin/rustcloud
