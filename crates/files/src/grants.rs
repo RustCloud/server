@@ -11,6 +11,10 @@
 //!
 //! An app never gets more than its manifest declares ([`Permissions`]) and
 //! never more than the user may do: [`Files::app_may_access`] checks both.
+//!
+//! What the owner opens to a bot lies in the same table under the bot's id
+//! (see `bots.rs`): an app working for the bot has the bot's grants, never
+//! those the owner gave the app for themselves.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -94,37 +98,56 @@ impl Files {
                 .with_code("PERMISSION_NOT_DECLARED"));
         }
 
-        if self.active_grant_rows(user, Some(&grant.app_id)).await?.len() >= GRANTS_PER_APP {
+        let grant = self.insert_grant(user.id, &grant.app_id, node, grant.write, grant.kind).await?;
+        audit!(
+            "grant.create",
+            app = grant.app_id,
+            name = grant.node.name,
+            write = grant.write,
+            kind = grant.kind.as_str(),
+            "access given to an app"
+        );
+        Ok(grant)
+    }
+
+    /// Writes down the access of `app_id` to `node` (already checked) when it
+    /// works for the account `holder`: a user, or a bot of theirs.
+    pub(crate) async fn insert_grant(
+        &self,
+        holder: Uuid,
+        app_id: &str,
+        node: node::Model,
+        write: bool,
+        kind: GrantKind,
+    ) -> Result<Grant> {
+        if self.active_grant_rows(holder, Some(app_id)).await?.len() >= GRANTS_PER_APP {
             return Err(Error::conflict("TOO_MANY_GRANTS", "This app has too many accesses already: end some first"));
         }
         let now = Utc::now();
         let row = app_grant::ActiveModel {
             id: Set(Uuid::new_v4()),
-            user_id: Set(user.id),
-            app_id: Set(grant.app_id),
+            user_id: Set(holder),
+            app_id: Set(app_id.to_owned()),
             node_id: Set(node.id),
-            write: Set(grant.write),
-            kind: Set(grant.kind.as_str().to_owned()),
+            write: Set(write),
+            kind: Set(kind.as_str().to_owned()),
             created_at: Set(now),
             last_seen_at: Set(now),
         }
         .insert(&self.db)
         .await?;
-        audit!(
-            "grant.create",
-            app = row.app_id,
-            name = node.name,
-            write = row.write,
-            kind = row.kind,
-            "access given to an app"
-        );
         Ok(to_grant(row, node.into()))
     }
 
     /// The user's access grants that are still in force, newest first. Ended
     /// sessions are removed on the way.
     pub async fn grants(&self, user: &User) -> Result<Vec<Grant>> {
-        let rows = self.active_grant_rows(user, None).await?;
+        self.grants_of(user.id).await
+    }
+
+    /// The grants in force of a user or a bot.
+    pub(crate) async fn grants_of(&self, holder: Uuid) -> Result<Vec<Grant>> {
+        let rows = self.active_grant_rows(holder, None).await?;
         let nodes: HashMap<Uuid, node::Model> = node::Entity::find()
             .filter(node::Column::Id.is_in(rows.iter().map(|g| g.node_id)))
             .all(&self.db)
@@ -145,7 +168,7 @@ impl Files {
     /// Confirms that the app still has the file open, extending the session.
     pub async fn keep_grant_alive(&self, user: &User, grant_id: Uuid) -> Result<()> {
         let row = self
-            .active_grant_rows(user, None)
+            .active_grant_rows(user.id, None)
             .await?
             .into_iter()
             .find(|g| g.id == grant_id && g.kind == GrantKind::Session.as_str())
@@ -160,7 +183,7 @@ impl Files {
     /// [`CLOSE_GRACE`], unless a token of the app keeps it alive meanwhile.
     pub async fn close_grant(&self, user: &User, grant_id: Uuid) -> Result<()> {
         let row = self
-            .active_grant_rows(user, None)
+            .active_grant_rows(user.id, None)
             .await?
             .into_iter()
             .find(|g| g.id == grant_id && g.kind == GrantKind::Session.as_str())
@@ -176,11 +199,11 @@ impl Files {
     /// the file: a call with a token the app was given for it. A session it
     /// keeps alive, as the page would.
     pub async fn grant_covers(&self, user: &User, app_id: &str, grant_id: Uuid, file_id: Uuid) -> Result<bool> {
-        let Some(grant) = self.active_grant_rows(user, Some(app_id)).await?.into_iter().find(|g| g.id == grant_id)
+        let Some(grant) = self.active_grant_rows(user.id, Some(app_id)).await?.into_iter().find(|g| g.id == grant_id)
         else {
             return Ok(false);
         };
-        let file = match self.accessible(user, file_id).await {
+        let file = match self.principal_node(user, file_id).await {
             Ok(file) => file,
             Err(err) if err.code == "FILE_NOT_FOUND" => return Ok(false),
             Err(err) => return Err(err),
@@ -199,31 +222,46 @@ impl Files {
     /// The grant of `app_id` through which it reaches the file: a session for
     /// it, or a folder above it. For a token the app gives another server.
     pub async fn grant_for(&self, user: &User, app_id: &str, file_id: Uuid, write: bool) -> Result<Option<Uuid>> {
-        let file = self.accessible(user, file_id).await?;
+        let file = self.principal_node(user, file_id).await?;
         let Some(above) = self.reachable_path(&file).await? else {
             return Ok(None);
         };
-        let grants = self.active_grant_rows(user, Some(app_id)).await?;
+        let grants = self.active_grant_rows(user.id, Some(app_id)).await?;
         Ok(grants.iter().find(|grant| (grant.write || !write) && above.contains(&grant.node_id)).map(|grant| grant.id))
     }
 
     /// Whether the user has a file open in `app_id` now (a session in force):
     /// only then does the user reach the service the app shows (`[[proxy]]`).
     pub async fn has_open_file(&self, user: &User, app_id: &str) -> Result<bool> {
-        let rows = self.active_grant_rows(user, Some(app_id)).await?;
+        let rows = self.active_grant_rows(user.id, Some(app_id)).await?;
         Ok(rows.iter().any(|grant| grant.kind == GrantKind::Session.as_str()))
     }
 
     /// Ends an access grant: the user revokes it, or the app was closed.
     pub async fn revoke_grant(&self, user: &User, grant_id: Uuid) -> Result<()> {
+        let row = self.delete_grant(user.id, grant_id).await?;
+        audit!("grant.revoke", app = row.app_id, kind = row.kind, "access of an app ended");
+        Ok(())
+    }
+
+    pub(crate) async fn delete_grant(&self, holder: Uuid, grant_id: Uuid) -> Result<app_grant::Model> {
         let row = app_grant::Entity::find_by_id(grant_id)
-            .filter(app_grant::Column::UserId.eq(user.id))
+            .filter(app_grant::Column::UserId.eq(holder))
             .one(&self.db)
             .await?
             .ok_or_else(grant_not_found)?;
         app_grant::Entity::delete_by_id(row.id).exec(&self.db).await?;
-        audit!("grant.revoke", app = row.app_id, kind = row.kind, "access of an app ended");
-        Ok(())
+        Ok(row)
+    }
+
+    /// Loads a node of the files apps work with for `user`: the user's own;
+    /// for a bot, its owner's. What of it an app reaches, grants decide.
+    pub(crate) async fn principal_node(&self, user: &User, id: Uuid) -> Result<node::Model> {
+        let node = self.row(id).await?;
+        if node.owner_id != user.principal() {
+            return Err(Error::not_found("FILE_NOT_FOUND", "File or folder not found"));
+        }
+        Ok(node)
     }
 
     /// Whether `app_id`, acting for `user`, may read (or with `write`, change)
@@ -241,7 +279,7 @@ impl Files {
     /// may, and the user gave the app access to the node or a folder above
     /// it (one walk up the tree, whatever the number of grants).
     pub(crate) async fn app_reach(&self, user: &User, app_id: &str, node_id: Uuid) -> Result<Reach> {
-        let node = match self.accessible(user, node_id).await {
+        let node = match self.principal_node(user, node_id).await {
             Ok(node) => node,
             Err(err) if err.code == "FILE_NOT_FOUND" => return Ok(Reach::None),
             Err(err) => return Err(err),
@@ -250,7 +288,7 @@ impl Files {
             return Ok(Reach::None);
         };
         let mut reach = Reach::None;
-        for grant in self.active_grant_rows(user, Some(app_id)).await? {
+        for grant in self.active_grant_rows(user.id, Some(app_id)).await? {
             if above.contains(&grant.node_id) {
                 reach = reach.max(if grant.write { Reach::Write } else { Reach::Read });
             }
@@ -261,7 +299,7 @@ impl Files {
     /// The node and the folders above it, if apps may reach it at all: never
     /// the trash, nor the apps' data in `.appdata` (each app reaches its own
     /// through the AppData API), even with all files given.
-    async fn reachable_path(&self, node: &node::Model) -> Result<Option<Vec<Uuid>>> {
+    pub(crate) async fn reachable_path(&self, node: &node::Model) -> Result<Option<Vec<Uuid>>> {
         if self.in_trash(node).await? {
             return Ok(None);
         }
@@ -274,10 +312,10 @@ impl Files {
         Ok(Some(chain.iter().map(|folder| folder.id).chain([node.id]).collect()))
     }
 
-    /// Grants of the user (of one app, if given) that are in force; deletes
-    /// the user's ended sessions.
-    pub(crate) async fn active_grant_rows(&self, user: &User, app_id: Option<&str>) -> Result<Vec<app_grant::Model>> {
-        let mut query = app_grant::Entity::find().filter(app_grant::Column::UserId.eq(user.id));
+    /// Grants of a user or a bot (of one app, if given) that are in force;
+    /// deletes ended sessions.
+    pub(crate) async fn active_grant_rows(&self, holder: Uuid, app_id: Option<&str>) -> Result<Vec<app_grant::Model>> {
+        let mut query = app_grant::Entity::find().filter(app_grant::Column::UserId.eq(holder));
         if let Some(app_id) = app_id {
             query = query.filter(app_grant::Column::AppId.eq(app_id));
         }
@@ -316,7 +354,7 @@ fn is_active(row: &app_grant::Model, now: DateTime<Utc>) -> bool {
     idle < SESSION_IDLE && age < SESSION_MAX
 }
 
-fn to_grant(row: app_grant::Model, node: Node) -> Grant {
+pub(crate) fn to_grant(row: app_grant::Model, node: Node) -> Grant {
     let kind = if row.kind == GrantKind::Session.as_str() { GrantKind::Session } else { GrantKind::Standing };
     Grant {
         id: row.id,

@@ -244,7 +244,7 @@ impl Files {
 
 /// "report.pdf" → "report (2).pdf"; "notes" → "notes (2)"; ".env" → ".env (2)";
 /// a folder "photos.2024" → "photos.2024 (2)".
-fn numbered(name: &str, is_dir: bool, number: i64) -> String {
+pub(crate) fn numbered(name: &str, is_dir: bool, number: i64) -> String {
     match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() && !is_dir => format!("{stem} ({number}).{extension}"),
         _ => format!("{name} ({number})"),

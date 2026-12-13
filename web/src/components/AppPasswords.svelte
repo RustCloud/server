@@ -46,7 +46,8 @@
       created = password;
       passwords = [info, ...passwords];
       name = '';
-      access = {};
+      // Not `{}`: a select whose value becomes undefined shows nothing.
+      access = Object.fromEntries(apps.map((app) => [app.id, '']));
       error = '';
     } catch (e) {
       error = errorText(e);

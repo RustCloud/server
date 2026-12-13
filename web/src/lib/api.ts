@@ -441,6 +441,8 @@ export interface Bot {
   last_used_at: string | null;
   /** What it keeps in the user's files. */
   data: { folder_id: string; path: string; size: number } | null;
+  /** The user's folders opened to it, each in one app (`files`: over WebDAV). */
+  grants: Grant[];
 }
 
 /** A password for CalDAV and other programs (`/api/v1/app-passwords`). */
@@ -648,9 +650,12 @@ export const api = {
   bots: () => request<{ max: number; bots: Bot[] }>('GET', '/api/v1/bots'),
   /** This response and that of a new token are the only ones that show the token. */
   createBot: (username: string, scopes: Bot['scopes']) =>
-    request<Omit<Bot, 'data'> & { token: string }>('POST', '/api/v1/bots', { username, scopes }),
+    request<Omit<Bot, 'data' | 'grants'> & { token: string }>('POST', '/api/v1/bots', { username, scopes }),
   updateBot: (id: string, update: { display_name?: string; scopes?: Bot['scopes'] }) =>
-    request<Omit<Bot, 'data'>>('PATCH', `/api/v1/bots/${id}`, update),
+    request<Omit<Bot, 'data' | 'grants'>>('PATCH', `/api/v1/bots/${id}`, update),
+  grantBot: (id: string, grant: { app_id: string; node_id: string; write: boolean }) =>
+    request<Grant>('POST', `/api/v1/bots/${id}/grants`, grant),
+  revokeBotGrant: (id: string, grantId: string) => request<void>('DELETE', `/api/v1/bots/${id}/grants/${grantId}`),
   renewBotToken: (id: string) => request<{ token: string }>('POST', `/api/v1/bots/${id}/token`),
   deleteBot: (id: string, data: 'trash' | 'delete') => request<void>('DELETE', `/api/v1/bots/${id}?data=${data}`),
   revokeAppPassword: (id: string) => request<void>('DELETE', `/api/v1/app-passwords/${id}`),

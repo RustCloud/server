@@ -231,6 +231,7 @@ API: [`/api/v1/admin/storage`](api/admin.md#хранилище) · Код: [stor
 | `grant.create`, `grant.revoke` | пользователь дал приложению доступ к файлам / доступ закончился |
 | `app_password.create`, `app_password.revoke` | создан / отозван [пароль приложения](api/app-passwords.md) |
 | `bot.create`, `bot.update`, `bot.token`, `bot.delete` | создан / изменён / получил новый токен / удалён [бот](api/bots.md) |
+| `bot.grant`, `bot.grant_revoke` | боту открыта / закрыта папка владельца |
 | `plugin.install`, `plugin.remove` | администратор установил или обновил / удалил плагин |
 | `plugin.configure`    | администратор включил, отключил плагин или поменял его лимиты |
 | `plugin.settings`     | администратор сохранил настройки плагина (`changed` — ключи, без значений) |

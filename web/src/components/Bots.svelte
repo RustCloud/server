@@ -1,17 +1,26 @@
-<!-- Settings → My bots: accounts of programs the user runs, each with a token and the apps it may use. -->
+<!-- Settings → My bots: accounts of programs the user runs, each with a token, the apps it may use and the folders opened to it. -->
 <script lang="ts">
   import Dialog from './Dialog.svelte';
-  import { api, type AppPasswordAccess, type Bot } from '../lib/api';
+  import FolderPicker from './FolderPicker.svelte';
+  import Icon from './Icon.svelte';
+  import { api, type AppPasswordAccess, type Bot, type FileNode } from '../lib/api';
   import { formatBytes, formatDate } from '../lib/format';
   import { errorText, locale, t } from '../lib/i18n';
   import { href } from '../lib/router.svelte';
 
   type Access = Record<string, AppPasswordAccess | ''>;
+  interface BotApp {
+    id: string;
+    name: string;
+    /** What it may be given: a folder, and to change things there. */
+    folders: boolean;
+    write: boolean;
+  }
 
   let bots = $state<Bot[]>([]);
   let max = $state(0);
-  /** Apps a bot can use: those served under `/app/`. */
-  let apps = $state<{ id: string; name: string }[]>([]);
+  /** Apps a bot can use: those served under `/app/`, and the files over WebDAV. */
+  let apps = $state<BotApp[]>([]);
   let error = $state('');
 
   let username = $state('');
@@ -24,6 +33,10 @@
   let copied = $state(false);
   let tokenInput = $state<HTMLInputElement>();
   let deleting = $state<Bot | null>(null);
+  /** The folder being opened to a bot: in which app, and how. */
+  let opening = $state<{ bot: Bot; app: string; write: boolean } | null>(null);
+  /** The root folder of the user while they choose one. */
+  let pickFrom = $state<string | null>(null);
 
   const appName = (id: string) => apps.find((app) => app.id === id)?.name ?? id;
   const toScopes = (access: Access) =>
@@ -37,7 +50,13 @@
       ({ bots, max } = list);
       apps = all.apps
         .filter((app) => app.ui?.entry.startsWith('/app/'))
-        .map((app) => ({ id: app.id, name: app.name[locale] ?? app.name.en ?? app.id }));
+        .map((app) => ({
+          id: app.id,
+          name: app.name[locale] ?? app.name.en ?? app.id,
+          folders: ['folder', 'all'].includes(app.permissions?.files ?? 'none'),
+          write: app.permissions?.files_write ?? false,
+        }));
+      apps = [{ id: 'files', name: t.botWebdav, folders: true, write: true }, ...apps];
     } catch (e) {
       error = errorText(e);
     }
@@ -60,7 +79,8 @@
       const bot = await api.createBot(name.endsWith('_bot') ? name : `${name}_bot`, toScopes(access));
       issued = { username: bot.username, token: bot.token };
       username = '';
-      access = {};
+      // Not `{}`: a select whose value becomes undefined shows nothing.
+      access = Object.fromEntries(apps.map((app) => [app.id, '']));
     });
   }
 
@@ -74,6 +94,26 @@
       await api.updateBot(bot.id, { scopes: toScopes(editedAccess) });
       editing = null;
     });
+  }
+
+  /** The bot's apps that can be given a folder. */
+  const folderApps = (bot: Bot) => apps.filter((app) => app.folders && bot.scopes.some((s) => s.app === app.id));
+
+  async function pickFolder() {
+    try {
+      pickFrom = (await api.root()).id;
+    } catch (e) {
+      error = errorText(e);
+    }
+  }
+
+  function openFolder(folder: FileNode) {
+    if (!opening) return;
+    const { bot, app, write } = opening;
+    const allowed = apps.find((a) => a.id === app)?.write ?? false;
+    opening = null;
+    pickFrom = null;
+    run(() => api.grantBot(bot.id, { app_id: app, node_id: folder.id, write: write && allowed }));
   }
 
   function renewToken(bot: Bot) {
@@ -149,6 +189,16 @@
               {bot.last_used_at ? t.appPasswordUsed(formatDate(bot.last_used_at, locale)) : t.appPasswordNeverUsed}
               {#if bot.data}· <a href={href(`/files/${bot.data.folder_id}`)}>{t.botData(formatBytes(bot.data.size))}</a>{/if}
             </span>
+            {#each bot.grants as grant (grant.id)}
+              <span class="grant small">
+                <Icon name="folder" />
+                <a class="name" href={href(`/files/${grant.node.id}`)}>{grant.node.name}</a>
+                <span class="muted">{appName(grant.app_id)}: {grant.write ? t.accessWrite : t.accessRead}</span>
+                <button type="button" class="small" onclick={() => run(() => api.revokeBotGrant(bot.id, grant.id))}>
+                  {t.revoke}
+                </button>
+              </span>
+            {/each}
             {#if editing === bot.id}
               {@render appChoice(editedAccess)}
               <div class="row">
@@ -158,6 +208,13 @@
             {:else}
               <div class="row">
                 <button type="button" class="small" onclick={() => edit(bot)}>{t.botApps}</button>
+                {#if folderApps(bot).length > 0}
+                  <button
+                    type="button"
+                    class="small"
+                    onclick={() => (opening = { bot, app: folderApps(bot)[0].id, write: false })}>{t.botFolders}</button
+                  >
+                {/if}
                 <button type="button" class="small" onclick={() => renewToken(bot)}>{t.botRenew}</button>
                 <button type="button" class="small danger" onclick={() => (deleting = bot)}>{t.delete}</button>
               </div>
@@ -179,6 +236,35 @@
       <p class="muted small">{t.botLimit(max)}</p>
     {/if}
   </section>
+{/if}
+
+{#if opening && pickFrom}
+  <FolderPicker
+    title={t.botFolderTitle(opening.bot.username)}
+    startId={pickFrom}
+    exclude={[]}
+    onchoose={openFolder}
+    onclose={() => (pickFrom = null)}
+  />
+{:else if opening}
+  {@const choice = opening}
+  <Dialog title={t.botFolderTitle(choice.bot.username)} onclose={() => (opening = null)}>
+    <div class="opening">
+      <p class="muted small">{t.botFoldersHint}</p>
+      <select bind:value={opening.app}>
+        {#each folderApps(choice.bot) as app (app.id)}
+          <option value={app.id}>{app.name}</option>
+        {/each}
+      </select>
+      <select bind:value={opening.write}>
+        <option value={false}>{t.accessRead}</option>
+        {#if apps.find((app) => app.id === choice.app)?.write}
+          <option value={true}>{t.accessWrite}</option>
+        {/if}
+      </select>
+      <button type="button" class="primary" onclick={pickFolder}>{t.botFolderChoose}</button>
+    </div>
+  </Dialog>
 {/if}
 
 {#if deleting}
@@ -241,6 +327,24 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+  }
+  .grant {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .grant .muted {
+    flex: 1;
+  }
+  .opening {
+    display: grid;
+    gap: 8px;
+  }
+  .opening p {
+    margin: 0;
+  }
+  .opening button {
+    justify-self: start;
   }
   .issued {
     display: grid;

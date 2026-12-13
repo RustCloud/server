@@ -7,6 +7,10 @@
 //! access token send it as `Bearer`. The session cookie of the panel is not
 //! accepted: a browser would send it with requests other sites make.
 //!
+//! A bot sends its token, as `Bearer` or as the password of its name. Its
+//! `/dav/` holds its own folder `files` and the folders its owner opened to
+//! it, and nothing else can be put there (see `bots.rs`).
+//!
 //! What differs from a full WebDAV server:
 //! - DELETE moves to the trash, as in the panel; the trash folder itself is
 //!   not shown;
@@ -33,11 +37,12 @@ use axum::routing::any;
 use axum::Router;
 use chrono::{DateTime, SecondsFormat, Utc};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-use rustcloud_auth::{basic_credentials, from_a_web_page, Access, Auth, CurrentUser, User};
+use rustcloud_auth::{basic_credentials, from_a_web_page, is_bot_token, Access, Auth, CurrentUser, User};
 use rustcloud_core::{ClientInfo, Error, ErrorKind, Result};
 use rustcloud_db::node;
 use uuid::Uuid;
 
+use crate::app::FILES_APP;
 use crate::content;
 use crate::http::{byte_stream, parse_mtime};
 use crate::service::{FileTimes, Files, Node, NodeUpdate};
@@ -46,8 +51,6 @@ use xml::{empty_element, escape, status_line, Element, DAV};
 
 /// Where the root folder is.
 pub const PREFIX: &str = "/dav";
-/// The app an app password must open.
-const APP: &str = "files";
 /// Largest XML body of a request.
 const BODY_LIMIT: usize = 1 << 20;
 /// What a lock says it lasts; nothing ends it, as nothing keeps it.
@@ -109,11 +112,14 @@ async fn caller(auth: &Arc<Auth>, client: ClientInfo, parts: &mut Parts) -> Resu
         if writes && from_a_web_page(&parts.headers) {
             return Err(Error::forbidden("App passwords don't work from web pages").with_code("CSRF_CHECK_FAILED"));
         }
+        if is_bot_token(&password) {
+            return bot_caller(auth, client, &password, Some(&username), writes).await;
+        }
         let Some(found) = auth.app_password_user(&username, &password, client.ip).await? else {
             return Ok(None);
         };
         tracing::Span::current().record("user", found.user.username.as_str());
-        return match found.access(APP) {
+        return match found.access(FILES_APP) {
             None => Err(Error::forbidden("This app password does not open the files").with_code("APP_PASSWORD_SCOPE")),
             Some(Access::Read) if writes => {
                 Err(Error::forbidden("This app password may only read").with_code("READ_ONLY"))
@@ -121,14 +127,40 @@ async fn caller(auth: &Arc<Auth>, client: ClientInfo, parts: &mut Parts) -> Resu
             Some(_) => Ok(Some(found.user)),
         };
     }
-    let bearer = header(&parts.headers, header::AUTHORIZATION).is_some_and(|value| value.starts_with("Bearer "));
-    if !bearer {
+    // Exactly as `CurrentUser` reads it: with anything else it would take the cookie.
+    let Some(token) = header(&parts.headers, header::AUTHORIZATION).and_then(|value| value.strip_prefix("Bearer "))
+    else {
         return Ok(None);
+    };
+    if is_bot_token(token.trim()) {
+        return bot_caller(auth, client, token.trim(), None, writes).await;
     }
     match CurrentUser::from_request_parts(parts, auth).await {
         Ok(current) => Ok(Some(current.0.user)),
         Err(err) if err.kind == ErrorKind::Unauthorized => Ok(None),
         Err(err) => Err(err),
+    }
+}
+
+/// The bot of a token; given as a password, only with the bot's own name.
+async fn bot_caller(
+    auth: &Auth,
+    client: ClientInfo,
+    token: &str,
+    username: Option<&str>,
+    writes: bool,
+) -> Result<Option<User>> {
+    let Some(found) = auth.bot_by_token(token, client.ip).await? else {
+        return Ok(None);
+    };
+    if username.is_some_and(|name| !name.eq_ignore_ascii_case(&found.user.username)) {
+        return Ok(None);
+    }
+    tracing::Span::current().record("user", found.user.username.as_str());
+    match found.access(FILES_APP) {
+        None => Err(Error::forbidden("This bot may not use WebDAV").with_code("BOT_SCOPE")),
+        Some(Access::Read) if writes => Err(Error::forbidden("This bot may only read").with_code("READ_ONLY")),
+        Some(_) => Ok(Some(found.user)),
     }
 }
 
@@ -163,6 +195,8 @@ struct Target {
     segments: Vec<String>,
     found: Option<node::Model>,
     parent: Option<node::Model>,
+    /// In the tree of a bot, whose root folder holds only what it was given.
+    of_bot: bool,
 }
 
 impl Target {
@@ -179,6 +213,9 @@ impl Target {
     fn new_parent(&self) -> Result<&node::Model> {
         match self.segments.as_slice() {
             [] => Err(Error::forbidden("This is the root folder")),
+            [_] if self.of_bot => {
+                Err(Error::forbidden("A bot puts things into its folders, not next to them").with_code("READ_ONLY"))
+            }
             [name] if name == TRASH_FOLDER => Err(Error::forbidden("This name is the trash's")),
             _ => self
                 .parent
@@ -234,30 +271,48 @@ fn href(segments: &[String], is_dir: bool) -> String {
 }
 
 impl Files {
-    /// Finds what `segments` name in the user's tree. The trash is not there.
+    /// Finds what `segments` name in the tree the user sees. The trash is
+    /// not there.
     async fn dav_target(&self, user: &User, segments: Vec<String>) -> Result<Target> {
-        let root = self.row(self.root(user).await?.id).await?;
+        let of_bot = user.bot_owner.is_some();
+        let root = if of_bot { self.bot_root(user).await? } else { self.row(self.root(user).await?.id).await? };
         let mut current = Some(root);
         let mut parent = None;
         for (depth, name) in segments.iter().enumerate() {
             let folder = match current.take() {
                 Some(folder) if folder.is_dir => folder,
                 // A folder on the way is missing (or a file).
-                _ => return Ok(Target { segments, found: None, parent: None }),
+                _ => return Ok(Target { segments, found: None, parent: None, of_bot }),
             };
-            if depth > 0 || name != TRASH_FOLDER {
+            if depth == 0 && of_bot {
+                current = self.bot_folders(user).await?.into_iter().find(|given| given.name == *name);
+            } else if depth > 0 || name != TRASH_FOLDER {
                 current = self.child_by_name(folder.id, name).await?;
             }
             parent = Some(folder);
         }
-        Ok(Target { segments, found: current, parent })
+        Ok(Target { segments, found: current, parent, of_bot })
+    }
+
+    /// What PROPFIND lists in a folder.
+    async fn dav_children(&self, user: &User, folder: &node::Model) -> Result<Vec<node::Model>> {
+        if folder.parent_id.is_some() {
+            return self.child_rows(folder.id).await;
+        }
+        if user.bot_owner.is_some() {
+            return self.bot_folders(user).await;
+        }
+        let mut children = self.child_rows(folder.id).await?;
+        children.retain(|child| child.name != TRASH_FOLDER);
+        Ok(children)
     }
 
     /// Bytes used, and how many more fit (quota and disk), for the quota
     /// properties (RFC 4331).
     async fn dav_room(&self, user: &User) -> Result<(i64, Option<u64>)> {
-        let used = self.usage(user).await?.used_bytes;
-        let quota = self.remaining_quota(user).await?.map(|left| u64::try_from(left).unwrap_or(0));
+        let payer = self.data_owner(user).await?;
+        let used = self.usage(&payer).await?.used_bytes;
+        let quota = self.remaining_quota(&payer).await?.map(|left| u64::try_from(left).unwrap_or(0));
         let available = match (quota, self.disk_room().await?) {
             (Some(quota), Some(disk)) => Some(quota.min(disk)),
             (quota, disk) => quota.or(disk),
@@ -325,8 +380,7 @@ async fn propfind(files: &Files, user: &User, target: &Target, headers: &HeaderM
     let mut nodes = vec![(target.segments.clone(), Node::from(node.clone()))];
     // `infinity` (or no Depth) is answered as 1: a whole tree at once is too much.
     if node.is_dir && header(headers, "depth").map(str::trim) != Some("0") {
-        let mut children = files.child_rows(node.id).await?;
-        children.retain(|child| node.parent_id.is_some() || child.name != TRASH_FOLDER);
+        let mut children = files.dav_children(user, node).await?;
         children.sort_by(|a, b| a.name.cmp(&b.name));
         for child in children {
             let mut segments = target.segments.clone();

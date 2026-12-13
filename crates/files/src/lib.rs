@@ -5,6 +5,7 @@
 //! - Content lives in a [`BlobStore`](rustcloud_core::BlobStore) chosen at startup.
 //! - Access: the owner's own files through `Files::accessible`; files shared
 //!   with users and groups through `Files::reach` (see the `sharing` module).
+//!   A bot owns none: it reaches the folders its owner opened to it (`bots`).
 //!
 //! HTTP API (all under `/api/v1`):
 //!
@@ -77,11 +78,11 @@ mod uploads;
 mod versions;
 
 pub use accounts::AccountBlobs;
-pub use app::{manifest, FILES_INTERFACE_VERSION};
+pub use app::{manifest, FILES_APP, FILES_INTERFACE_VERSION};
 pub use app_shares::{AppShare, AppShares, NewAppShare, Person};
 pub use appdata::APPDATA_FOLDER;
 pub use archive::{ZipDownload, ZIP_AT_ONCE, ZIP_MAX_ENTRIES};
-pub use bots::{BotData, BOTS_FOLDER};
+pub use bots::{BotData, NewBotGrant, BOTS_FOLDER};
 pub use changes::{
     Change, ChangeKind, ChangePage, ChangeWatch, CHANGES_AT_ONCE, HINT_EVERY, KEEP_DAYS, MAX_WATCHERS, WATCH_TIME,
 };

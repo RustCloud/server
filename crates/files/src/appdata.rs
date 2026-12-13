@@ -234,7 +234,7 @@ impl Files {
 
     /// `.appdata/<app id>` in the user's root folder, created if `create`;
     /// for a bot, `.appdata/bots/<bot>/<app id>` in its owner's.
-    async fn appdata_root(&self, user: &User, app_id: &str, create: bool) -> Result<Option<node::Model>> {
+    pub(crate) async fn appdata_root(&self, user: &User, app_id: &str, create: bool) -> Result<Option<node::Model>> {
         let owner = self.data_owner(user).await?;
         self.root(&owner).await?;
         let mut folder = self.find_root(owner.id).await?.ok_or_else(|| Error::internal("root folder missing"))?;

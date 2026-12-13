@@ -5,6 +5,9 @@
 
 use rustcloud_plugin_api::{api_version, Manifest, Ui, Version, VersionReq};
 
+/// Id of the files app: what app passwords and bots name to open WebDAV.
+pub const FILES_APP: &str = "files";
+
 /// Version of the `rustcloud:files` interface other apps use.
 pub const FILES_INTERFACE_VERSION: Version = Version::new(0, 1, 0);
 
@@ -12,7 +15,7 @@ pub const FILES_INTERFACE_VERSION: Version = Version::new(0, 1, 0);
 pub fn manifest() -> Manifest {
     let api = api_version();
     Manifest {
-        id: "files".to_owned(),
+        id: FILES_APP.to_owned(),
         version: Version::parse(env!("CARGO_PKG_VERSION")).expect("crate version is semver"),
         // Built in, so always made for exactly this API.
         api: VersionReq::parse(&format!("={api}")).expect("valid requirement"),

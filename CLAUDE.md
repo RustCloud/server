@@ -43,7 +43,8 @@ cargo test -p rustcloud-files --test service <имя_теста>
 обработчики — тонкие.
 
 **Доступ к файлам** решается только в `crates/files`: `Files::accessible` — своё, `Files::reach` — своё или
-открытое другими ([sharing.rs](crates/files/src/sharing.rs)). Недоступный файл отвечает `FILE_NOT_FOUND`, как
+открытое другими ([sharing.rs](crates/files/src/sharing.rs)), у бота — открытое
+владельцем ([bots.rs](crates/files/src/bots.rs)). Недоступный файл отвечает `FILE_NOT_FOUND`, как
 несуществующий. Администратор к чужим файлам доступа не имеет.
 
 **Плагины.** Контракт — [app.wit](crates/plugin-api/wit/app.wit) и `Manifest` в `plugin-api`. `wasm-host`

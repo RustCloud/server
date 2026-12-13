@@ -1094,10 +1094,11 @@ async fn a_bots_token_opens_only_the_apps_its_owner_chose() {
     assert_eq!(allow("write").await, StatusCode::OK);
     assert_eq!(app.post("/app/echo/remember", bot, "x").await.text(), "saved");
 
-    // Neither the API (not even its own bots), nor the files over WebDAV.
-    for uri in ["/api/v1/auth/me", "/api/v1/files/root", "/api/v1/bots", "/api/v1/admin/users", "/dav/"] {
+    // Not the API (not even its own bots), and WebDAV only with a right to `files`.
+    for uri in ["/api/v1/auth/me", "/api/v1/files/root", "/api/v1/bots", "/api/v1/admin/users"] {
         assert_eq!(app.get(uri, bot).await.status, StatusCode::UNAUTHORIZED, "{uri}");
     }
+    assert_eq!(app.get("/dav/", bot).await.json()["error"]["code"], "BOT_SCOPE");
     // Not in an address, which ends up in logs: there it says nothing of who asks.
     let in_address = app.get(&format!("/app/echo/hello?access_token={token}"), As::Anonymous).await;
     assert_eq!(in_address.text(), "Hello, guest!");
@@ -1174,6 +1175,185 @@ async fn a_bots_data_lies_apart_in_its_owners_files() {
     assert_eq!(delete(id, "?data=delete").await, StatusCode::NO_CONTENT);
     assert!(child(bots, "other_bot").await.is_none());
     assert!(child(trash, "other_bot").await.is_none(), "for good");
+}
+
+/// A folder of the user's in their root folder.
+async fn new_folder(app: &TestApp, user: &str, parent: &str, name: &str) -> String {
+    let uri = format!("/api/v1/files/{parent}/folders");
+    let folder = app.json(Method::POST, &uri, As::Browser(user), json!({ "name": name })).await.json();
+    folder["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn apps_of_a_bot_find_only_the_folders_opened_to_it() {
+    let app = TestApp::with_echo_app().await;
+    let alice = app.register("alice").await;
+    let bob = app.register("bob").await;
+    let user = As::Browser(&alice);
+    let scope = |access: &str| json!([{ "app": "echo", "access": access }]);
+    let (id, token) = app.bot(&alice, "helper_bot", scope("write")).await;
+    let bot = As::Token(&token);
+    let root = app.root_id(&alice).await;
+    let photos = new_folder(&app, &alice, &root, "Photos").await;
+    let work = new_folder(&app, &alice, &root, "Work").await;
+    let secret = app.upload(&alice, &photos, "a.txt", "secret").await["id"].as_str().unwrap().to_owned();
+    let plan = app.upload(&alice, &work, "plan.txt", "a plan").await["id"].as_str().unwrap().to_owned();
+
+    // Alice has photos open in the app; her bot gets only what is its own.
+    let own = json!({ "app_id": "echo", "node_id": photos, "write": true, "kind": "standing" });
+    assert_eq!(app.json(Method::POST, "/api/v1/grants", user, own).await.status, StatusCode::CREATED);
+    let grants = format!("/api/v1/bots/{id}/grants");
+    let open = |node: String, write: bool| {
+        let (app, grants) = (&app, &grants);
+        let body = json!({ "app_id": "echo", "node_id": node, "write": write });
+        async move { app.json(Method::POST, grants, user, body).await }
+    };
+    let opened = open(work.clone(), false).await;
+    assert_eq!(opened.status, StatusCode::CREATED, "{}", opened.text());
+    let read = |id: &str| format!("/app/echo/range?{id}:0:6");
+    assert_eq!(app.get(&read(&plan), bot).await.text(), "a plan");
+    assert_ne!(app.get(&read(&secret), bot).await.text(), "secret");
+    assert_ne!(app.get(&read(&plan), user).await.text(), "a plan", "what the bot has, alice's own app has not");
+
+    // For reading only, until opened again for changes: the file is alice's.
+    assert_ne!(app.post("/app/echo/create", bot, "x").await.status, StatusCode::OK);
+    assert_eq!(open(work.clone(), true).await.json()["write"], true);
+    let created = app.post("/app/echo/create", bot, "from the bot").await;
+    assert_eq!(created.status, StatusCode::OK, "{}", created.text());
+    let inside = app.get(&format!("/api/v1/files/{work}/children"), user).await.json();
+    assert!(inside.as_array().unwrap().iter().any(|node| node["name"] == "from-echo.txt"), "{inside}");
+
+    // Not all files, not the data of apps, not a file, not someone else's.
+    assert_eq!(app.post("/app/echo/remember", user, "of alice").await.text(), "saved");
+    let nodes = app.get(&format!("/api/v1/files/{root}/children"), user).await.json();
+    let appdata = nodes.as_array().unwrap().iter().find(|node| node["name"] == ".appdata").unwrap()["id"].clone();
+    let appdata = appdata.as_str().unwrap().to_owned();
+    assert_eq!(open(appdata, false).await.json()["error"]["code"], "NOT_FOR_BOTS");
+    assert_eq!(open(root.clone(), false).await.json()["error"]["code"], "NOT_FOR_BOTS");
+    assert_eq!(open(plan.clone(), false).await.json()["error"]["code"], "NOT_A_FOLDER");
+    let bobs = app.root_id(&bob).await;
+    assert_eq!(open(bobs, false).await.json()["error"]["code"], "FILE_NOT_FOUND");
+    let files = json!({ "app_id": "files", "node_id": work });
+    assert_eq!(app.json(Method::POST, &grants, user, files.clone()).await.json()["error"]["code"], "BOT_SCOPE");
+    assert_eq!(app.json(Method::POST, &grants, As::Browser(&bob), files).await.status, StatusCode::NOT_FOUND);
+
+    // The list shows them; closed, or with the app taken away, they are gone.
+    let listed = app.get("/api/v1/bots", user).await.json();
+    let listed = listed["bots"][0]["grants"].as_array().unwrap().clone();
+    assert_eq!(listed.len(), 1, "opened twice, listed once");
+    assert_eq!(listed[0]["node"]["name"], "Work");
+    let close = format!("{grants}/{}", listed[0]["id"].as_str().unwrap());
+    assert_eq!(app.send(Method::DELETE, &close, user, Body::empty(), &[]).await.status, StatusCode::NO_CONTENT);
+    assert_ne!(app.get(&read(&plan), bot).await.text(), "a plan");
+    assert_eq!(open(work, false).await.status, StatusCode::CREATED);
+    for scopes in [json!([]), scope("write")] {
+        let change = json!({ "scopes": scopes });
+        app.json(Method::PATCH, &format!("/api/v1/bots/{id}"), user, change).await;
+    }
+    assert_ne!(app.get(&read(&plan), bot).await.text(), "a plan", "given back, the app starts anew");
+}
+
+#[tokio::test]
+async fn bots_work_with_files_over_webdav() {
+    let app = TestApp::new().await;
+    let alice = app.register("alice").await;
+    let user = As::Browser(&alice);
+    let (id, token) = app.bot(&alice, "helper_bot", json!([{ "app": "files", "access": "write" }])).await;
+    let root = app.root_id(&alice).await;
+    let docs = new_folder(&app, &alice, &root, "Docs").await;
+    let work = new_folder(&app, &alice, &docs, "Work").await;
+    let other = new_folder(&app, &alice, &root, "Other").await;
+    let twin = new_folder(&app, &alice, &other, "Work").await;
+    app.upload(&alice, &docs, "readme.txt", "read me").await;
+    app.upload(&alice, &other, "secret.txt", "secret").await;
+    let open = |node: &str, write: bool| {
+        let body = json!({ "app_id": "files", "node_id": node, "write": write });
+        let (app, uri) = (&app, format!("/api/v1/bots/{id}/grants"));
+        async move { app.json(Method::POST, &uri, user, body).await.status }
+    };
+    assert_eq!(open(&docs, false).await, StatusCode::CREATED);
+    assert_eq!(open(&work, true).await, StatusCode::CREATED);
+    assert_eq!(open(&twin, false).await, StatusCode::CREATED);
+
+    let dav = |method: &str, uri: &str, body: &'static str, headers: Vec<(&'static str, &'static str)>| {
+        let method = Method::from_bytes(method.as_bytes()).unwrap();
+        let (app, uri, bot) = (&app, uri.to_owned(), As::Token(&token));
+        async move {
+            let headers: Vec<(header::HeaderName, &str)> =
+                headers.iter().map(|(name, value)| (header::HeaderName::from_static(name), *value)).collect();
+            app.send(method, &uri, bot, Body::from(body), &headers).await
+        }
+    };
+    let list = |uri: &'static str| async move { dav("PROPFIND", uri, "", vec![("depth", "1")]).await.text() };
+
+    // Its own folder and what was opened to it, not the folders above those.
+    let all = list("/dav/").await;
+    for href in ["/dav/", "/dav/files/", "/dav/Docs/", "/dav/Work/", "/dav/Work%20%282%29/"] {
+        assert!(all.contains(&format!("<D:href>{href}</D:href>")), "{href}: {all}");
+    }
+    assert!(!all.contains("Other") && !all.contains(".appdata"), "{all}");
+    for hidden in ["/dav/Other/secret.txt", "/dav/.appdata/", "/dav/.trash/"] {
+        assert_eq!(dav("GET", hidden, "", vec![]).await.status, StatusCode::NOT_FOUND, "{hidden}");
+    }
+
+    // In its own folder it does as it likes; the bytes count as alice's.
+    assert_eq!(dav("MKCOL", "/dav/files/out", "", vec![]).await.status, StatusCode::CREATED);
+    assert_eq!(dav("PUT", "/dav/files/out/a.txt", "of the bot", vec![]).await.status, StatusCode::CREATED);
+    assert_eq!(dav("GET", "/dav/files/out/a.txt", "", vec![]).await.text(), "of the bot");
+    let listed = app.get("/api/v1/bots", user).await.json();
+    assert_eq!(listed["bots"][0]["data"]["size"], "of the bot".len());
+
+    // Reading is not changing, also right below the folder opened for changes.
+    assert_eq!(dav("GET", "/dav/Docs/readme.txt", "", vec![]).await.text(), "read me");
+    assert_eq!(dav("PUT", "/dav/Docs/readme.txt", "x", vec![]).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(dav("DELETE", "/dav/Docs/readme.txt", "", vec![]).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(dav("DELETE", "/dav/Docs/Work/", "", vec![]).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(dav("PUT", "/dav/Docs/Work/b.txt", "b", vec![]).await.status, StatusCode::CREATED);
+    assert_eq!(dav("GET", "/dav/Work/b.txt", "", vec![]).await.text(), "b", "the same folder");
+    let to = vec![("destination", "/dav/Work/a.txt")];
+    assert_eq!(dav("MOVE", "/dav/files/out/a.txt", "", to).await.status, StatusCode::CREATED);
+    let to = vec![("destination", "/dav/files/readme.txt")];
+    assert_eq!(dav("COPY", "/dav/Docs/readme.txt", "", to).await.status, StatusCode::CREATED);
+    let to = vec![("destination", "/dav/files/gone.txt")];
+    assert_eq!(dav("MOVE", "/dav/Docs/readme.txt", "", to).await.status, StatusCode::FORBIDDEN);
+
+    // Nothing goes next to its folders, and they themselves stay.
+    assert_eq!(dav("PUT", "/dav/x.txt", "x", vec![]).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(dav("MKCOL", "/dav/New", "", vec![]).await.status, StatusCode::FORBIDDEN);
+    for own in ["/dav/", "/dav/files/", "/dav/Work/"] {
+        assert_eq!(dav("DELETE", own, "", vec![]).await.status, StatusCode::FORBIDDEN, "{own}");
+    }
+
+    // What it deletes waits in alice's trash, out of its reach; so does a
+    // folder alice deletes.
+    assert_eq!(dav("DELETE", "/dav/Work/b.txt", "", vec![]).await.status, StatusCode::NO_CONTENT);
+    let trash = app.get("/api/v1/files/trash", user).await.json();
+    let in_trash = format!("/api/v1/files/{}/children", trash["id"].as_str().unwrap());
+    assert_eq!(app.get(&in_trash, user).await.json()[0]["name"], "b.txt");
+    app.send(Method::DELETE, &format!("/api/v1/files/{docs}"), user, Body::empty(), &[]).await;
+    let all = list("/dav/").await;
+    assert!(!all.contains("Docs") && all.contains("/dav/Work%20%282%29/"), "{all}");
+    assert_eq!(dav("GET", "/dav/Work/", "", vec![]).await.status, StatusCode::NOT_FOUND, "not the other one");
+
+    // Clients that only know passwords: the bot's name and its token.
+    let basic = |name: &'static str, method: Method| {
+        let (app, token) = (&app, &token);
+        async move { app.send(method, "/dav/files/", As::Basic(name, token), Body::empty(), &[]).await.status }
+    };
+    assert_eq!(basic("helper_bot", Method::GET).await, StatusCode::OK);
+    assert_eq!(basic("alice", Method::GET).await, StatusCode::UNAUTHORIZED);
+
+    // With the right to read, or with none.
+    let scopes = |scopes: Value| {
+        let (app, uri) = (&app, format!("/api/v1/bots/{id}"));
+        async move { app.json(Method::PATCH, &uri, user, json!({ "scopes": scopes })).await.status }
+    };
+    assert_eq!(scopes(json!([{ "app": "files", "access": "read" }])).await, StatusCode::OK);
+    assert_eq!(dav("GET", "/dav/files/readme.txt", "", vec![]).await.text(), "read me");
+    let refused = dav("PUT", "/dav/files/readme.txt", "x", vec![]).await;
+    assert_eq!(refused.json()["error"]["code"], "READ_ONLY");
+    assert_eq!(scopes(json!([])).await, StatusCode::OK);
+    assert_eq!(dav("GET", "/dav/files/", "", vec![]).await.json()["error"]["code"], "BOT_SCOPE");
 }
 
 #[tokio::test]

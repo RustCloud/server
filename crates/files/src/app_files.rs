@@ -21,8 +21,8 @@ impl Files {
     /// The files and folders the user gave the app access to.
     pub async fn app_granted(&self, user: &User, app_id: &str) -> Result<Vec<Node>> {
         let mut nodes = Vec::new();
-        for grant in self.active_grant_rows(user, Some(app_id)).await? {
-            if let Ok(node) = self.accessible(user, grant.node_id).await {
+        for grant in self.active_grant_rows(user.id, Some(app_id)).await? {
+            if let Ok(node) = self.principal_node(user, grant.node_id).await {
                 if node.trashed_at.is_none() && !nodes.iter().any(|n: &Node| n.id == node.id) {
                     nodes.push(node.into());
                 }
@@ -275,7 +275,7 @@ impl Files {
             }
             Reach::Read | Reach::Write => {}
         }
-        self.accessible(user, id).await
+        self.principal_node(user, id).await
     }
 }
 

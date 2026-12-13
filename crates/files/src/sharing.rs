@@ -92,7 +92,7 @@ pub struct Given {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reach {
     Own,
-    /// Through a share; `top` is the highest shared node above (or the node).
+    /// Through a share, or what its owner opened to a bot; `top` is the highest shared node above (or the node).
     Shared {
         write: bool,
         top: Uuid,
@@ -311,7 +311,8 @@ impl Files {
         Ok(received)
     }
 
-    /// How the user reaches a node: their own, or through a share. Neither
+    /// How the user reaches a node: their own, through a share, or for a bot
+    /// what its owner opened to it (see `bots.rs`). None of these
     /// (or in the trash, or the owner disabled) is `FILE_NOT_FOUND`.
     pub(crate) async fn reach(&self, user: &User, id: Uuid) -> Result<(node::Model, Reach)> {
         let node = self.row(id).await?;
@@ -323,6 +324,11 @@ impl Files {
         }
         let mut chain = self.ancestor_rows(&node).await?;
         chain.push(node.clone());
+        if node.owner_id == user.principal() {
+            if let Some(reach) = self.bot_reach(user, &chain).await? {
+                return Ok((node, reach));
+            }
+        }
         let ids: Vec<Uuid> = chain.iter().map(|n| n.id).collect();
         let groups = self.group_ids(user.id).await?;
         let shares = file_share::Entity::find()
