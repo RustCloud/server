@@ -29,8 +29,8 @@ web/              интерфейс на Svelte 5, встраивается в 
 1. **Трейты-стратегии на точках расширения** — `CredentialProvider`, `BlobStore`: новая реализация
    не требует переписывать остальное.
 2. **Модули приносят свои маршруты** — сервер их только объединяет.
-3. **Одно место для каждого правила** — вход: `Auth::sign_in`, права на файлы: `Files::check_access`,
-   ошибки: `rustcloud_core::Error`.
+3. **Одно место для каждого правила** — вход: `Auth::sign_in`, права на файлы: `Files::accessible`
+   и `Files::reach`, ошибки: `rustcloud_core::Error`.
 4. **Безопасность по умолчанию** — Argon2id, отзываемые сессии, CSRF-заголовок, лимит попыток входа,
    пользовательский контент не исполняется на нашем домене, строгий CSP.
 5. **Админ не работает с чужими файлами** — управляет аккаунтами и сервером, но не открывает,
@@ -91,7 +91,8 @@ TraceLayer → заголовки безопасности → network::guard �
 - Клиент: экстрактор `ClientInfo` ([core/src/client.rs](../../crates/core/src/client.rs)).
 - Ошибки: любой обработчик возвращает `rustcloud_core::Result`, `Error` сам превращается в
   [JSON-ответ](../api/errors.md).
-- Права на файлы: только `Files::check_access` ([files/src/service.rs](../../crates/files/src/service.rs)).
+- Права на файлы: `Files::accessible` — только своё ([files/src/service.rs](../../crates/files/src/service.rs)),
+  `Files::reach` — своё или [открытое другими](../api/sharing.md) ([files/src/sharing.rs](../../crates/files/src/sharing.rs)).
 
 ## База
 

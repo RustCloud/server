@@ -283,8 +283,9 @@ curl -H "Authorization: Bearer $TOKEN" --data-binary @photo.jpg \
 (`rustcloud.shareFile`, `rustcloud.shareLink`), есть `app` — id плагина; в `POST
 /api/v1/files/{id}/access` и `POST /api/v1/shares` его передаёт панель, у новых только.
 
-Все проверки прав — в одной функции `Files::check_access`
-([service.rs](../../crates/files/src/service.rs)). Чужой файл отвечает `404`, а не `403`,
+Права проверяют `Files::accessible` — только своё ([service.rs](../../crates/files/src/service.rs)) —
+и `Files::reach` — своё или [открытое другими](sharing.md)
+([sharing.rs](../../crates/files/src/sharing.rs)). Недоступный файл отвечает `404`, а не `403`,
 чтобы не выдавать его существование.
 
 См. также: [Публичные ссылки](shares.md), [Хранилище](../dev/blob-store.md)

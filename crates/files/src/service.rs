@@ -164,8 +164,9 @@ pub struct Download {
 
 /// The file tree: folders, files and their content.
 ///
-/// Every method takes the acting [`User`] and checks access with
-/// [`Files::check_access`] before doing anything.
+/// Methods take the acting [`User`] and check access before doing anything:
+/// with `Files::accessible` for what only the owner may do, with
+/// `Files::reach` where files shared with the user count too.
 pub struct Files {
     pub(crate) db: DatabaseConnection,
     pub(crate) blobs: Arc<dyn BlobStore>,
@@ -606,11 +607,9 @@ impl Files {
 
     // ----- access -----
 
-    /// **The single place that decides who may access a node.**
-    ///
-    /// Today only the owner may. Sharing with other users or groups will add
-    /// its rules here. Nodes the user may not access are reported as missing,
-    /// so their existence is not revealed.
+    /// Only the owner passes. Files shared with the user are opened by
+    /// [`Files::reach`]. Nodes the user may not access are reported as
+    /// missing, so their existence is not revealed.
     fn check_access(user: &User, node: &node::Model) -> Result<()> {
         if node.owner_id == user.id {
             Ok(())
@@ -619,7 +618,7 @@ impl Files {
         }
     }
 
-    /// Loads a node the user may access.
+    /// Loads a node of the user's own, not one shared with them.
     pub(crate) async fn accessible(&self, user: &User, id: Uuid) -> Result<node::Model> {
         let node = self.row(id).await?;
         Self::check_access(user, &node)?;
