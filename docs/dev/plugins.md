@@ -11,9 +11,9 @@
 > хранилище плагина со скачиванием моделей, фоновые задачи.
 > Дальше: «Открыть с помощью…» и доступ к открытому файлу.
 
-Версия API — `0.2.21` ([plugin-api/src/lib.rs](../../crates/plugin-api/src/lib.rs)). До 1.0 минорная
+Версия API — `0.2.22` ([plugin-api/src/lib.rs](../../crates/plugin-api/src/lib.rs)). До 1.0 минорная
 версия может ломать: в 0.2.0 у записей AppData появились `etag` и `updated-at`, `write` возвращает запись.
-Патч-версии только добавляют: 0.2.1 — импорт `shares`, 0.2.2 — `settings`, 0.2.3 — `http`, 0.2.4 — `storage`, 0.2.5 — `jobs` и мир `app-with-jobs`, 0.2.6 — `on` и `mime` у `[[jobs]]`, 0.2.7 — `use-ffmpeg`, 0.2.8 — события `file.deleted` и `file.moved`, 0.2.9 — `[limits]` в манифесте и импорт `limits`, 0.2.10 — `read-range`, `links` и ответ файлом (`x-rustcloud-send`), 0.2.11 — `links.video-stream`, 0.2.12 — `links.upload`, 0.2.13 — `use-onnx`, 0.2.14 — `[[open_with]]` в манифесте, полный экран и `close` на странице, `write-if-match`, `write-request-body` и `large_bodies`, блокировки, версии, `links.replace`, `tokens`, адреса из настроек и `permissions.frame`, 0.2.15 — `[[proxy]]` в манифесте и импорт `proxy`, 0.2.16 — `[[new_files]]` и `status` в манифесте, 0.2.17 — `extensions` у `[[open_with]]`, 0.2.18 — `permissions.images`, 0.2.19 — `appdata.write-if-match`, `permissions.connect`, `permissions.deliver`, `jobs.add-for`, `notify`, `links.thumbnail`, `shares.unshare`, `webhooks` и `one_batch_per_user`, 0.2.20 — `default` у `[[server_settings]]`, 0.2.21 — `files.get-times`; плагины, собранные под
+Патч-версии только добавляют: 0.2.1 — импорт `shares`, 0.2.2 — `settings`, 0.2.3 — `http`, 0.2.4 — `storage`, 0.2.5 — `jobs` и мир `app-with-jobs`, 0.2.6 — `on` и `mime` у `[[jobs]]`, 0.2.7 — `use-ffmpeg`, 0.2.8 — события `file.deleted` и `file.moved`, 0.2.9 — `[limits]` в манифесте и импорт `limits`, 0.2.10 — `read-range`, `links` и ответ файлом (`x-rustcloud-send`), 0.2.11 — `links.video-stream`, 0.2.12 — `links.upload`, 0.2.13 — `use-onnx`, 0.2.14 — `[[open_with]]` в манифесте, полный экран и `close` на странице, `write-if-match`, `write-request-body` и `large_bodies`, блокировки, версии, `links.replace`, `tokens`, адреса из настроек и `permissions.frame`, 0.2.15 — `[[proxy]]` в манифесте и импорт `proxy`, 0.2.16 — `[[new_files]]` и `status` в манифесте, 0.2.17 — `extensions` у `[[open_with]]`, 0.2.18 — `permissions.images`, 0.2.19 — `appdata.write-if-match`, `permissions.connect`, `permissions.deliver`, `jobs.add-for`, `notify`, `links.thumbnail`, `shares.unshare`, `webhooks` и `one_batch_per_user`, 0.2.20 — `default` у `[[server_settings]]`, 0.2.21 — `files.get-times`, 0.2.22 — `accounts.is-bot`; плагины, собранные под
 0.2.0, работают без пересборки.
 
 ## Контракт
@@ -32,6 +32,7 @@
 | `import notify.badge`, `ring`, `cancel`, `dismiss` | значок у пункта плагина и звонки поверх страниц — см. [Значок и звонки](#значок-и-звонки) (с 0.2.19) |
 | `import links.thumbnail`, `shares.unshare` | миниатюра и отзыв файлов, которыми поделились через плагин — см. [Файлы через плагин](#файлы-через-плагин) (с 0.2.19) |
 | `import jobs.add-for`, `origins`, `block`, `unblock`, `blocked` | задачи для других пользователей плагина — см. [Задачи для других пользователей](#задачи-для-других-пользователей) (с 0.2.19) |
+| `import accounts.is-bot` | бот это или человек — см. [Боты](#боты) (с 0.2.22) |
 | `import use-ffmpeg.get-capabilities`, `get-metadata`, `thumbnail` | ffmpeg сервера: метаданные и миниатюры — см. [use.*](use.md) (с 0.2.7) |
 | `import use-onnx.get-capabilities`, `get-model-info`, `run`, `image-tensor`, `audio-tensor` | нейросети ONNX из хранилища плагина — см. [use.onnx](use.md#use-onnx) (с 0.2.13) |
 | `import proxy.self-url` | как сервис плагина достаёт до сервера — см. [Сервис через адрес облака](#сервис-через-адрес-облака) (с 0.2.15) |
@@ -441,6 +442,20 @@ impl Guest for App {
 
   Если «left» со временем не убывает — повод смотреть подробнее.
 
+### Боты
+
+[Бот](../api/bots.md) — аккаунт программы, которую запускает пользователь. К плагину он приходит как
+обычный `user`: со своим id, своей AppData (она лежит в файлах владельца) и фоновыми задачами, ему можно
+ставить задачи `add-for`. Отдельной поддержки не нужно, но учтите:
+
+- `accounts::is_bot(id)` отвечает, бот ли это, — для метки в списке или своих правил (например, принимать
+  приглашения за бота сразу: страницу плагина он не откроет). Чей это бот, плагин не узнаёт.
+- Бот ходит на маршруты `/app/<id>/…` с `Authorization: Bearer rcbot_…`; сам токен плагин не видит. Сессии
+  нет, поэтому ссылок для страницы (`links`) бот не получит.
+- О новом бот узнаёт из `GET /api/v1/apps/events` (событие `changed`), а не постоянными запросами.
+- Файлы владельца боту недоступны: `files.granted` пуст.
+- Id `bots` для плагина занят: так называется папка ботов в AppData.
+
 ### Задачи для других пользователей
 
 С 0.2.19 пользователь может поставить задачу другому пользователю того же плагина — так чат доставляет
@@ -494,6 +509,7 @@ fn run_batch(user: User, jobs: Vec<Job>) -> Vec<Outcome> {
   ставит другим до 1000 задач в минуту, дальше `too-many`. Задача с тем же видом и ключом от того же
   отправителя заменяет ожидающую; ключи разных отправителей не пересекаются.
 - Удалили отправителя — его ещё не выполненные задачи пропадают; удалили получателя — тоже.
+- **Боты** стоят там же, где их владелец: те же группы и блокировки, общий лимит отправки.
 - **Своя линия.** Кроме [`[plugins] workers`](../configuration.md#plugins) сервер держит отдельного
   исполнителя только для задач видов из `deliver`: сообщение не ждёт за часом поиска лиц.
 - **По одной порции на пользователя:** `one_batch_per_user = true` в корне манифеста — порции одного

@@ -3,7 +3,7 @@
 // The server instantiates the app for each request to its routes
 // (`/app/<id>/...`) and calls `handle`. The app reaches the server only
 // through the interfaces it imports here; everything else is denied.
-package rustcloud:app@0.2.21;
+package rustcloud:app@0.2.22;
 
 interface types {
     /// An HTTP request to the app's routes.
@@ -597,6 +597,21 @@ interface jobs {
     blocked: func() -> result<list<string>, error>;
 }
 
+/// Accounts of the server (since 0.2.22).
+interface accounts {
+    variant error {
+        /// The request has no logged-in user.
+        no-user,
+        other(string),
+    }
+
+    /// Whether the account with this id (a UUID, as in `user`) is a bot: a
+    /// program a user runs, not a person. A bot comes to the app like any
+    /// user, with AppData of its own, and reaches the people its owner
+    /// reaches; whose it is, the app doesn't learn. False for ids nobody has.
+    is-bot: func(user-id: string) -> result<bool, error>;
+}
+
 /// What the panel shows the user for the app (since 0.2.19): a number by
 /// its entry in the side panel, and rings — a call or a message from
 /// someone, over any page of the cloud.
@@ -962,6 +977,7 @@ world app {
     import storage;
     import jobs;
     import notify;
+    import accounts;
     import use-ffmpeg;
     import use-onnx;
     import proxy;
@@ -988,6 +1004,7 @@ world app-with-jobs {
     import storage;
     import jobs;
     import notify;
+    import accounts;
     import use-ffmpeg;
     import use-onnx;
     import proxy;

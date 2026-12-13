@@ -14,6 +14,7 @@ mod app_routes;
 mod app_shares;
 mod app_tokens;
 pub mod apps;
+mod bots;
 pub mod config;
 mod grants;
 pub mod journal;
@@ -194,6 +195,7 @@ pub fn app(state: AppState) -> Router {
         .merge(rustcloud_files::router())
         .merge(grants::router())
         .merge(app_passwords::router())
+        .merge(bots::router())
         .merge(app_shares::router())
         .merge(plugins::router())
         .merge(plugin_catalog::router())

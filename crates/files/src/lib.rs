@@ -59,6 +59,7 @@ mod app_files;
 mod app_shares;
 mod appdata;
 mod archive;
+mod bots;
 mod changes;
 pub mod content;
 mod dav;
@@ -80,6 +81,7 @@ pub use app::{manifest, FILES_INTERFACE_VERSION};
 pub use app_shares::{AppShare, AppShares, NewAppShare, Person};
 pub use appdata::APPDATA_FOLDER;
 pub use archive::{ZipDownload, ZIP_AT_ONCE, ZIP_MAX_ENTRIES};
+pub use bots::{BotData, BOTS_FOLDER};
 pub use changes::{
     Change, ChangeKind, ChangePage, ChangeWatch, CHANGES_AT_ONCE, HINT_EVERY, KEEP_DAYS, MAX_WATCHERS, WATCH_TIME,
 };

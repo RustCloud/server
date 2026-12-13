@@ -59,6 +59,9 @@ default_quota_mib = 10240
 # each next attempt waits longer (1 s, 2 s, 4 s … up to a minute).
 max_login_failures = 10
 
+# How many bots each user may have; 0 switches new bots off (those there already stay).
+max_bots = 5
+
 [files]
 # Largest file that can be uploaded, in MiB (4 GiB); 0 is unlimited.
 max_upload_mib = 4096

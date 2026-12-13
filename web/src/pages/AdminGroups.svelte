@@ -46,9 +46,9 @@
 
   refresh();
 
-  /** Users not yet in the group. */
+  /** Users not yet in the group. Bots join none: they reach their owner's. */
   function candidates(group: Group) {
-    return users.filter((u) => !group.members.some((m) => m.id === u.id));
+    return users.filter((u) => !u.bot_owner && !group.members.some((m) => m.id === u.id));
   }
 </script>
 

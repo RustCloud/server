@@ -22,11 +22,19 @@ pub struct AccountSettings {
     /// changing one's password. Accounts are never blocked: after three
     /// failed logins their next attempts wait 1 s, 2 s, 4 s … up to a minute.
     pub max_login_failures: u32,
+    /// How many bots each user may have; 0: none. Bots there already stay.
+    pub max_bots: u32,
 }
 
 impl Default for AccountSettings {
     fn default() -> Self {
-        Self { open_registration: false, session_days: 14, default_quota_mib: Some(10240), max_login_failures: 10 }
+        Self {
+            open_registration: false,
+            session_days: 14,
+            default_quota_mib: Some(10240),
+            max_login_failures: 10,
+            max_bots: 5,
+        }
     }
 }
 
@@ -46,6 +54,7 @@ impl Settings for AccountSettings {
             Field::number("session_days", "days"),
             Field::optional_number("default_quota_mib", "MiB"),
             Field::number("max_login_failures", "attempts"),
+            Field::number("max_bots", "bots"),
         ]
     }
 
@@ -55,6 +64,9 @@ impl Settings for AccountSettings {
         }
         if !(1..=1000).contains(&self.max_login_failures) {
             return Err(Error::bad_request("INVALID_SETTINGS", "max_login_failures must be between 1 and 1000"));
+        }
+        if self.max_bots > 1000 {
+            return Err(Error::bad_request("INVALID_SETTINGS", "max_bots must be at most 1000"));
         }
         Ok(())
     }

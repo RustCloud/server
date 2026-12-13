@@ -603,6 +603,10 @@ impl fmt::Display for ManifestError {
 
 impl std::error::Error for ManifestError {}
 
+/// No app may have this id: in AppData, where each app has a folder by its
+/// id, the folder `bots` holds the data of the user's bots.
+pub const BOTS_ID: &str = "bots";
+
 /// Whether `id` may be an app's id: 1–40 lower-case letters, digits and
 /// `-`, not starting with `-`.
 pub(crate) fn valid_app_id(id: &str) -> bool {
@@ -627,6 +631,9 @@ impl Manifest {
                 "app id \"{}\" must be 1–40 lower-case letters, digits or \"-\"",
                 self.id
             )));
+        }
+        if self.id == BOTS_ID {
+            return Err(ManifestError(format!("app id \"{BOTS_ID}\" is taken by the server")));
         }
         if !self.name.contains_key("en") {
             return Err(ManifestError(format!("app \"{}\" has no English name (name.en)", self.id)));

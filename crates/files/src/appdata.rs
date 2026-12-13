@@ -15,6 +15,7 @@ use rustcloud_core::{validate, ByteRange, ByteStream, Error, ErrorKind, Result};
 use rustcloud_db::node;
 use uuid::Uuid;
 
+use crate::bots::BOTS_FOLDER;
 use crate::service::{file_changed, Download, Files, Node, Writer};
 use crate::versions::Versioning;
 
@@ -231,14 +232,24 @@ impl Files {
         Ok((folder, last))
     }
 
-    /// `.appdata/<app id>` in the user's root folder, created if `create`.
+    /// `.appdata/<app id>` in the user's root folder, created if `create`;
+    /// for a bot, `.appdata/bots/<bot>/<app id>` in its owner's.
     async fn appdata_root(&self, user: &User, app_id: &str, create: bool) -> Result<Option<node::Model>> {
-        self.root(user).await?;
-        let root = self.find_root(user.id).await?.ok_or_else(|| Error::internal("root folder missing"))?;
-        let Some(all) = self.find_subfolder(&root, APPDATA_FOLDER, create).await? else {
-            return Ok(None);
-        };
-        self.find_subfolder(&all, app_id, create).await
+        let owner = self.data_owner(user).await?;
+        self.root(&owner).await?;
+        let mut folder = self.find_root(owner.id).await?.ok_or_else(|| Error::internal("root folder missing"))?;
+        let mut names = vec![APPDATA_FOLDER];
+        if user.bot_owner.is_some() {
+            names.extend([BOTS_FOLDER, user.username.as_str()]);
+        }
+        names.push(app_id);
+        for name in names {
+            match self.find_subfolder(&folder, name, create).await? {
+                Some(child) => folder = child,
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(folder))
     }
 
     async fn subfolder(&self, parent: &node::Model, name: &str, create: bool) -> Result<node::Model> {

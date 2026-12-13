@@ -4,9 +4,10 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
 use rustcloud_auth::{
-    Access, AccountSettings, AccountUpdate, Auth, AuthorizeRequest, NewAccount, NewAppPassword, ProfileUpdate, Scope,
+    Access, AccountSettings, AccountUpdate, Auth, AuthorizeRequest, NewAccount, NewAppPassword, NewBot, ProfileUpdate,
+    Scope,
 };
-use rustcloud_core::Live;
+use rustcloud_core::{ErrorKind, Live};
 use rustcloud_db::testing::{test_db, TestDb};
 
 async fn auth_with(settings: AccountSettings) -> (TestDb, Auth) {
@@ -519,4 +520,77 @@ async fn only_emails_someone_vouched_for_count_as_verified() {
         auth.update_account(&admin, bob.id, AccountUpdate { email: Some(String::new()), ..Default::default() });
     let bob = removed.await.unwrap();
     assert_eq!((bob.email, bob.email_verified), (None, false));
+}
+
+fn new_bot(username: &str) -> NewBot {
+    NewBot {
+        username: username.into(),
+        display_name: None,
+        scopes: vec![Scope { app: "calendar".into(), access: Access::Read }],
+    }
+}
+
+#[tokio::test]
+async fn bots_have_a_token_and_no_other_way_in() {
+    let (_db, auth) = auth().await;
+    let alice = auth.create_user(account("alice"), false).await.unwrap();
+    let bob = auth.create_user(account("bob"), false).await.unwrap();
+
+    assert_eq!(auth.create_bot(&alice, new_bot("helper")).await.unwrap_err().code, "INVALID_BOT_NAME");
+    let created = auth.create_bot(&alice, new_bot("Helper_bot")).await.unwrap();
+    assert_eq!(created.bot.username, "helper_bot");
+    assert_eq!(auth.create_bot(&bob, new_bot("helper_bot")).await.unwrap_err().code, "USERNAME_TAKEN");
+    // People don't get names of bots.
+    assert_eq!(auth.create_user(account("alice_bot"), false).await.unwrap_err().code, "INVALID_USERNAME");
+
+    let found = auth.bot_by_token(&created.token, None).await.unwrap().unwrap();
+    assert_eq!((found.user.id, found.user.principal()), (created.bot.id, alice.id));
+    assert_eq!((found.access("calendar"), found.access("notes")), (Some(Access::Read), None));
+    // The token is no session, and the bot has no password to log in with.
+    assert!(auth.session_user(&created.token).await.unwrap().is_none());
+    assert!(auth.login("password", "helper_bot", &created.token, None).await.is_err());
+    assert_eq!(auth.create_bot(&found.user, new_bot("child_bot")).await.unwrap_err().kind, ErrorKind::Forbidden);
+
+    // A new token ends the old one and keeps the rights.
+    let renewed = auth.renew_bot_token(&alice, created.bot.id).await.unwrap();
+    assert!(auth.bot_by_token(&created.token, None).await.unwrap().is_none());
+    assert_eq!(auth.bot_by_token(&renewed.token, None).await.unwrap().unwrap().scopes.len(), 1);
+
+    // Only the owner manages it.
+    assert_eq!(auth.renew_bot_token(&bob, created.bot.id).await.unwrap_err().code, "BOT_NOT_FOUND");
+    assert_eq!(auth.delete_bot(&bob, created.bot.id).await.unwrap_err().code, "BOT_NOT_FOUND");
+    assert!(auth.bots(&bob).await.unwrap().is_empty());
+    auth.delete_bot(&alice, created.bot.id).await.unwrap();
+    assert!(auth.bot_by_token(&renewed.token, None).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn bots_follow_their_owner_and_the_administrator() {
+    let (_db, auth) = auth_with(AccountSettings { max_bots: 1, ..Default::default() }).await;
+    let admin = auth.create_user(account("admin"), true).await.unwrap();
+    let alice = auth.create_user(account("alice"), false).await.unwrap();
+    let bot = auth.create_bot(&alice, new_bot("helper_bot")).await.unwrap();
+    assert_eq!(auth.create_bot(&alice, new_bot("second_bot")).await.unwrap_err().code, "TOO_MANY_BOTS");
+    let works = || async { auth.bot_by_token(&bot.token, None).await.unwrap().is_some() };
+    let disable = |disabled| AccountUpdate { disabled: Some(disabled), ..Default::default() };
+
+    // Disabled itself, or with its owner.
+    for id in [bot.bot.id, alice.id] {
+        auth.update_account(&admin, id, disable(true)).await.unwrap();
+        assert!(!works().await);
+        auth.update_account(&admin, id, disable(false)).await.unwrap();
+        assert!(works().await);
+    }
+    // Nobody makes it an administrator or gives it a password.
+    let promote = AccountUpdate { is_admin: Some(true), ..Default::default() };
+    assert_eq!(auth.update_account(&admin, bot.bot.id, promote).await.unwrap_err().code, "BOT_ACCOUNT");
+    let password = AccountUpdate { password: Some("password123".into()), ..Default::default() };
+    assert_eq!(auth.update_account(&admin, bot.bot.id, password).await.unwrap_err().code, "BOT_ACCOUNT");
+    let group = auth.create_group("Team").await.unwrap();
+    assert_eq!(auth.add_member(group.id, bot.bot.id).await.unwrap_err().code, "BOT_ACCOUNT");
+
+    // It goes with its owner.
+    auth.delete_account(&admin, alice.id).await.unwrap();
+    assert!(!works().await);
+    assert_eq!(auth.list_users().await.unwrap().len(), 1);
 }

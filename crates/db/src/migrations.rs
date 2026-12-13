@@ -34,6 +34,7 @@ impl MigratorTrait for Migrator {
             Box::new(Delivery),
             Box::new(SharedThroughApps),
             Box::new(FileBirth),
+            Box::new(Bots),
         ]
     }
 }
@@ -932,5 +933,36 @@ impl MigrationTrait for FileBirth {
         manager.alter_table(Table::alter().table("nodes").add_column(born).to_owned()).await?;
         let ctime = timestamp_with_time_zone_null("ctime");
         manager.alter_table(Table::alter().table("upload_sessions").add_column(ctime).to_owned()).await
+    }
+}
+
+/// Bots: accounts that belong to a user (`users.bot_owner_id`, none for
+/// people), with a token instead of a login and the apps it opens (`bots`).
+struct Bots;
+
+impl MigrationName for Bots {
+    fn name(&self) -> &str {
+        "m0025_bots"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Bots {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        // No foreign key: SQLite can't add one to a table. Bots are deleted
+        // together with their owner's account.
+        manager.alter_table(Table::alter().table("users").add_column(uuid_null("bot_owner_id")).to_owned()).await?;
+        manager
+            .create_table(
+                Table::create()
+                    .table("bots")
+                    .col(pk_uuid("user_id"))
+                    .col(string_uniq("token_hash"))
+                    .col(text("scopes"))
+                    .col(timestamp_with_time_zone_null("last_used_at"))
+                    .foreign_key(&mut cascade_fk("bots", "user_id", "users"))
+                    .to_owned(),
+            )
+            .await
     }
 }

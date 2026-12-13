@@ -131,6 +131,13 @@ pub struct Jobs {
     pub events: Arc<AppEvents>,
 }
 
+/// Someone a job may be added for, and whose reach and blocks count for
+/// them: a bot's owner, or they themselves.
+struct Recipient {
+    id: Uuid,
+    principal: Uuid,
+}
+
 /// A batch chosen to run: jobs of one plugin, user and kind.
 struct Batch {
     app_id: String,
@@ -261,8 +268,10 @@ impl Jobs {
                 DELIVERED_DATA_LIMIT >> 10
             )));
         }
-        let recipients = self.recipients(app_id, sender.id, &to, reach.unwrap_or_default()).await?;
-        if !self.count_sent(app_id, sender.id, recipients.iter().filter(|id| **id != sender.id).count() as u32) {
+        let recipients = self.recipients(app_id, sender, &to, reach.unwrap_or_default()).await?;
+        // Bots share their owner's pace: more bots don't send more.
+        if !self.count_sent(app_id, sender.principal(), recipients.iter().filter(|id| **id != sender.id).count() as u32)
+        {
             return Err(Error::conflict("TOO_MANY_JOBS", format!("more than {SENT_PER_MINUTE} a minute")));
         }
         let now = Utc::now();
@@ -332,8 +341,8 @@ impl Jobs {
             return Err(invalid_ring(&format!("more than {RECIPIENTS} users at once")));
         }
         check_reference(reference)?;
-        let recipients = self.recipients(app_id, sender.id, &to, reach).await?;
-        if !self.events.count_rings(app_id, sender.id, recipients.len() as u32) {
+        let recipients = self.recipients(app_id, sender, &to, reach).await?;
+        if !self.events.count_rings(app_id, sender.principal(), recipients.len() as u32) {
             return Err(Error::conflict("TOO_MANY_RINGS", "Too many rings a minute"));
         }
         let kind = match kind {
@@ -349,38 +358,46 @@ impl Jobs {
     /// Ends the sender's ring `reference` for each of `to`.
     pub async fn cancel_ring(&self, app_id: &str, sender: Uuid, to: &[String], reference: &str) -> Result<()> {
         check_reference(reference)?;
-        let to = self.users(to).await?;
+        let to: Vec<Uuid> = self.users(to).await?.into_iter().map(|user| user.id).collect();
         self.events.cancel(app_id, sender, &to, reference);
         Ok(())
     }
 
     /// The users `to` names (ids or usernames) who exist, each once.
-    async fn users(&self, to: &[String]) -> Result<Vec<Uuid>> {
+    async fn users(&self, to: &[String]) -> Result<Vec<Recipient>> {
         let (ids, names): (Vec<_>, Vec<_>) =
             to.iter().map(|name| name.trim()).partition(|n| Uuid::parse_str(n).is_ok());
         let ids: Vec<Uuid> = ids.iter().filter_map(|id| Uuid::parse_str(id).ok()).collect();
         let names: Vec<String> = names.iter().map(|name| name.to_lowercase()).collect();
-        let mut found: Vec<Uuid> = user::Entity::find()
+        let found: Vec<(Uuid, Option<Uuid>)> = user::Entity::find()
             .select_only()
-            .column(user::Column::Id)
+            .columns([user::Column::Id, user::Column::BotOwnerId])
             .filter(user::Column::Id.is_in(ids).or(user::Column::Username.is_in(names)))
             .into_tuple()
             .all(&self.db)
             .await?;
-        found.sort();
-        found.dedup();
-        Ok(found)
+        Ok(found.into_iter().map(|(id, owner)| Recipient { id, principal: owner.unwrap_or(id) }).collect())
     }
 
     /// The users of `to` the sender may add jobs for: existing, within
-    /// `reach`, not blocking the sender; each once.
-    async fn recipients(&self, app_id: &str, sender: Uuid, to: &[String], reach: Reach) -> Result<Vec<Uuid>> {
+    /// `reach`, not blocking the sender; each once. A bot stands where its
+    /// owner does, on both sides: it reaches whom the owner reaches, and
+    /// blocks of and by the owner count for it too. A bot whose owner didn't
+    /// give it the app gets nothing in it.
+    async fn recipients(
+        &self,
+        app_id: &str,
+        sender: &rustcloud_auth::User,
+        to: &[String],
+        reach: Reach,
+    ) -> Result<Vec<Uuid>> {
         let mut found = self.users(to).await?;
+        let principal = sender.principal();
         if reach == Reach::Groups {
             let groups: Vec<Uuid> = group_member::Entity::find()
                 .select_only()
                 .column(group_member::Column::GroupId)
-                .filter(group_member::Column::UserId.eq(sender))
+                .filter(group_member::Column::UserId.eq(principal))
                 .into_tuple()
                 .all(&self.db)
                 .await?;
@@ -388,23 +405,34 @@ impl Jobs {
                 .select_only()
                 .column(group_member::Column::UserId)
                 .filter(group_member::Column::GroupId.is_in(groups))
-                .filter(group_member::Column::UserId.is_in(found.clone()))
+                .filter(group_member::Column::UserId.is_in(found.iter().map(|user| user.principal)))
                 .into_tuple()
                 .all(&self.db)
                 .await?;
-            found.retain(|id| *id == sender || mates.contains(id));
+            found.retain(|user| user.principal == principal || mates.contains(&user.principal));
         }
         let blocking: Vec<Uuid> = plugin_block::Entity::find()
             .select_only()
             .column(plugin_block::Column::UserId)
             .filter(plugin_block::Column::AppId.eq(app_id))
-            .filter(plugin_block::Column::BlockedId.eq(sender))
-            .filter(plugin_block::Column::UserId.is_in(found.clone()))
+            .filter(plugin_block::Column::BlockedId.is_in([sender.id, principal]))
+            .filter(plugin_block::Column::UserId.is_in(found.iter().flat_map(|user| [user.id, user.principal])))
             .into_tuple()
             .all(&self.db)
             .await?;
-        found.retain(|id| !blocking.contains(id));
-        Ok(found)
+        found.retain(|user| !blocking.contains(&user.id) && !blocking.contains(&user.principal));
+        let mut reached = Vec::with_capacity(found.len());
+        for user in found {
+            if user.id == user.principal || self.auth.bot_access(user.id, app_id).await?.is_some() {
+                reached.push(user.id);
+            }
+        }
+        Ok(reached)
+    }
+
+    /// Whether `id` is the account of a bot.
+    pub async fn is_bot(&self, id: Uuid) -> Result<bool> {
+        self.auth.is_bot(id).await
     }
 
     /// Counts `jobs` a sender adds for others; false if that is more than
@@ -457,14 +485,23 @@ impl Jobs {
             .on_conflict(OnConflict::columns([C::AppId, C::UserId, C::BlockedId]).do_nothing().to_owned())
             .exec_without_returning(&self.db)
             .await?;
-        // What they added and still waits goes too.
+        // What they and their bots added and still waits goes too.
+        let mut senders = self.bots_of(other).await?;
+        senders.push(other);
+        let mut recipients = self.bots_of(user).await?;
+        recipients.push(user);
         plugin_job::Entity::delete_many()
             .filter(plugin_job::Column::AppId.eq(app_id))
-            .filter(plugin_job::Column::UserId.eq(user))
-            .filter(plugin_job::Column::FromUserId.eq(other))
+            .filter(plugin_job::Column::UserId.is_in(recipients))
+            .filter(plugin_job::Column::FromUserId.is_in(senders))
             .exec(&self.db)
             .await?;
         Ok(())
+    }
+
+    async fn bots_of(&self, owner: Uuid) -> Result<Vec<Uuid>> {
+        let ids = user::Entity::find().select_only().column(user::Column::Id);
+        Ok(ids.filter(user::Column::BotOwnerId.eq(owner)).into_tuple().all(&self.db).await?)
     }
 
     /// The users `user` blocked in a plugin.
@@ -711,6 +748,16 @@ impl Jobs {
                 return;
             }
         };
+        // The owner took the app back from the bot: its jobs go.
+        if user.bot_owner.is_some() && matches!(self.auth.bot_access(user_id, &app_id).await, Ok(None)) {
+            let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
+            if let Err(err) =
+                plugin_job::Entity::delete_many().filter(plugin_job::Column::Id.is_in(ids)).exec(&self.db).await
+            {
+                tracing::warn!(app = app_id, "plugin jobs: {err}");
+            }
+            return;
+        }
         let username = user.username.clone();
         let (rows, origins) = self.origins(&user, rows).await;
         if rows.is_empty() {

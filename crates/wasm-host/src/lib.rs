@@ -76,6 +76,7 @@ pub mod onnx {
 }
 pub use bindings::rustcloud::app::types::{Request, Response, User};
 
+use bindings::rustcloud::app::accounts::Error as AccountsError;
 use bindings::rustcloud::app::appdata::Error as AppDataError;
 use bindings::rustcloud::app::files::{Error as FilesError, LockError};
 use bindings::rustcloud::app::http::{Error as HttpError, Request as HttpRequest, Response as HttpResponse};
@@ -189,6 +190,10 @@ pub trait UserServices: Send + Sync {
     }
     /// Ids of the users the user blocked in the app.
     async fn jobs_blocked(&self) -> Result<Vec<String>> {
+        Err(unavailable())
+    }
+    /// Whether the account `user_id` is a bot.
+    async fn is_bot(&self, _user_id: &str) -> Result<bool> {
         Err(unavailable())
     }
     /// Ends a share or public link the user made through the app.
@@ -889,6 +894,9 @@ impl UserServices for Confined {
     async fn jobs_blocked(&self) -> Result<Vec<String>> {
         self.0.jobs_blocked().await
     }
+    async fn is_bot(&self, user_id: &str) -> Result<bool> {
+        self.0.is_bot(user_id).await
+    }
     // Only taking away and telling the user: no reach into anything.
     async fn shares_unshare(&self, share_id: &str) -> Result<()> {
         self.0.shares_unshare(share_id).await
@@ -1209,6 +1217,13 @@ fn jobs_error(err: Error) -> JobsError {
         "UNKNOWN_JOB_KIND" => JobsError::UnknownKind(err.message),
         "INVALID_JOB" => JobsError::InvalidJob(err.message),
         _ => JobsError::Other(err.message),
+    }
+}
+
+impl bindings::rustcloud::app::accounts::Host for Instance {
+    async fn is_bot(&mut self, user_id: String) -> std::result::Result<bool, AccountsError> {
+        let services = self.services.clone().ok_or(AccountsError::NoUser)?;
+        self.host(services.is_bot(&user_id)).await.map_err(|err| AccountsError::Other(err.message))
     }
 }
 

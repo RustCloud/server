@@ -22,7 +22,7 @@ use crate::{secret, IP_FAILURE_FACTOR};
 /// Most app passwords per user.
 const MAX_PER_USER: usize = 50;
 /// `last_used_at` is written at most this often, not on every request.
-const LAST_USED_STEP: chrono::Duration = chrono::Duration::minutes(10);
+pub(crate) const LAST_USED_STEP: chrono::Duration = chrono::Duration::minutes(10);
 
 /// What a password may do in one app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -99,12 +99,7 @@ impl Auth {
         if new.scopes.is_empty() {
             return Err(Error::bad_request("INVALID_SCOPES", "Choose at least one app"));
         }
-        for (i, scope) in new.scopes.iter().enumerate() {
-            let valid = !scope.app.is_empty() && !scope.app.contains([' ', ':']);
-            if !valid || new.scopes[..i].iter().any(|other| other.app == scope.app) {
-                return Err(Error::bad_request("INVALID_SCOPES", "Each app may be listed once"));
-            }
-        }
+        check_scopes(&new.scopes)?;
         if self.app_passwords(user).await?.len() >= MAX_PER_USER {
             return Err(Error::bad_request("TOO_MANY_APP_PASSWORDS", "Revoke an unused app password first"));
         }
@@ -225,12 +220,23 @@ impl FromStr for Access {
     }
 }
 
+/// Checks that each app is listed once, by an id that can be stored.
+pub(crate) fn check_scopes(scopes: &[Scope]) -> Result<()> {
+    for (i, scope) in scopes.iter().enumerate() {
+        let valid = !scope.app.is_empty() && !scope.app.contains(|c: char| c == ':' || c.is_whitespace());
+        if !valid || scopes[..i].iter().any(|other| other.app == scope.app) {
+            return Err(Error::bad_request("INVALID_SCOPES", "Each app may be listed once"));
+        }
+    }
+    Ok(())
+}
+
 /// Stored form of scopes: `calendar:write notes:read`.
-fn scopes_to_string(scopes: &[Scope]) -> String {
+pub(crate) fn scopes_to_string(scopes: &[Scope]) -> String {
     scopes.iter().map(|scope| format!("{}:{}", scope.app, scope.access)).collect::<Vec<_>>().join(" ")
 }
 
-fn parse_scopes(text: &str) -> Result<Vec<Scope>> {
+pub(crate) fn parse_scopes(text: &str) -> Result<Vec<Scope>> {
     text.split_whitespace()
         .map(|item| {
             let (app, access) =

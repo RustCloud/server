@@ -95,6 +95,9 @@ impl Auth {
     pub async fn add_member(&self, group_id: Uuid, user_id: Uuid) -> Result<()> {
         let group = self.group_row(group_id).await?;
         let user = self.find_row(user_id).await?;
+        if user.bot_owner_id.is_some() {
+            return Err(Error::bad_request("BOT_ACCOUNT", "A bot reaches its owner's groups and joins none itself"));
+        }
         let exists = group_member::Entity::find_by_id((group_id, user_id)).one(&self.db).await?.is_some();
         if !exists {
             group_member::ActiveModel { group_id: Set(group_id), user_id: Set(user_id) }.insert(&self.db).await?;

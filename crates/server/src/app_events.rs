@@ -20,7 +20,8 @@ use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::extract::{Path, State};
+use axum::extract::{FromRequestParts, Path, State};
+use axum::http::request::Parts;
 use axum::http::{header, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
@@ -28,7 +29,7 @@ use axum::routing::{delete, get};
 use axum::Router;
 use chrono::{DateTime, Utc};
 use rustcloud_auth::CurrentUser;
-use rustcloud_core::{Error, ErrorKind, Result};
+use rustcloud_core::{ClientInfo, Error, ErrorKind, Result};
 use rustcloud_db::{plugin_badge, DatabaseConnection};
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set};
@@ -37,6 +38,7 @@ use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
+use crate::app_routes::bot_token;
 use crate::AppState;
 
 /// Connections one user may hold at once.
@@ -81,6 +83,18 @@ enum Kind {
     Badge { app: String, count: u32 },
     Ring(Ring),
     RingEnd { id: Uuid },
+}
+
+impl Kind {
+    /// The plugin it is about; `None` for the end of a ring, which only
+    /// means something to who heard the ring.
+    fn app(&self) -> Option<&str> {
+        match self {
+            Kind::Changed { app } | Kind::Badge { app, .. } => Some(app),
+            Kind::Ring(ring) => Some(&ring.app),
+            Kind::RingEnd { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -216,13 +230,20 @@ impl AppEvents {
     }
 
     /// What a new connection of `user` starts with: badges and rings on.
-    async fn current(&self, user: Uuid) -> Result<Vec<Event>> {
+    async fn current(&self, user: Uuid, apps: &Apps) -> Result<Vec<Event>> {
         let badges = plugin_badge::Entity::find().filter(plugin_badge::Column::UserId.eq(user)).all(&self.db).await?;
-        let mut events: Vec<Event> =
-            badges.into_iter().map(|b| event(&Kind::Badge { app: b.app_id, count: b.count.max(0) as u32 })).collect();
+        let mut events: Vec<Event> = badges
+            .into_iter()
+            .filter(|b| apps.include(&b.app_id))
+            .map(|b| event(&Kind::Badge { app: b.app_id, count: b.count.max(0) as u32 }))
+            .collect();
         let now = Utc::now();
-        let rings: Vec<Ring> =
-            self.rings().iter().filter(|(k, r)| k.1 == user && r.until > now).map(|(_, r)| r.clone()).collect();
+        let rings: Vec<Ring> = self
+            .rings()
+            .iter()
+            .filter(|(k, r)| k.1 == user && r.until > now && apps.include(&k.0))
+            .map(|(_, r)| r.clone())
+            .collect();
         events.extend(rings.into_iter().map(|ring| event(&Kind::Ring(ring))));
         Ok(events)
     }
@@ -282,20 +303,61 @@ async fn decline(State(state): State<AppState>, current: CurrentUser, Path(id): 
     StatusCode::NO_CONTENT
 }
 
+/// The plugins a connection hears of.
+enum Apps {
+    All,
+    /// Of a bot: those its owner chose.
+    Only(Vec<String>),
+}
+
+impl Apps {
+    fn include(&self, app: &str) -> bool {
+        match self {
+            Apps::All => true,
+            Apps::Only(apps) => apps.iter().any(|allowed| allowed == app),
+        }
+    }
+}
+
+/// Who listens: a user with a session, or a bot with its token (so it
+/// doesn't have to ask its apps for news all the time).
+struct Listener {
+    user: Uuid,
+    apps: Apps,
+}
+
+impl FromRequestParts<AppState> for Listener {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self> {
+        let authorization = parts.headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok());
+        let Some(token) = authorization.and_then(bot_token) else {
+            let current = CurrentUser::from_request_parts(parts, state).await?;
+            return Ok(Self { user: current.user().id, apps: Apps::All });
+        };
+        let ip = parts.extensions.get::<ClientInfo>().and_then(|client| client.ip);
+        let bot = state.auth.bot_by_token(token, ip).await?;
+        let bot = bot.ok_or_else(|| Error::unauthorized("The bot's token is not valid"))?;
+        Ok(Self { user: bot.user.id, apps: Apps::Only(bot.scopes.into_iter().map(|scope| scope.app).collect()) })
+    }
+}
+
 /// `GET /api/v1/apps/events`: the events of the user's plugins, until
 /// [`CONNECTION_TIME`]; the panel connects again.
-async fn watch(State(state): State<AppState>, current: CurrentUser) -> Result<impl IntoResponse> {
+async fn watch(State(state): State<AppState>, listener: Listener) -> Result<impl IntoResponse> {
     let events = state.jobs.events.clone();
-    let user = current.user().id;
+    let Listener { user, apps } = listener;
     let watch = events.watch(user)?;
-    let first = events.current(user).await?;
+    let first = events.current(user, &apps).await?;
     let deadline = tokio::time::Instant::now() + CONNECTION_TIME;
     let start = futures_util::stream::iter(first.into_iter().map(Ok::<_, Infallible>));
-    let rest = futures_util::stream::unfold(watch, move |mut watch| async move {
+    let rest = futures_util::stream::unfold((watch, apps), move |(mut watch, apps)| async move {
         loop {
             let note = tokio::time::timeout_at(deadline, watch.notes.recv()).await.ok()?;
             match note {
-                Ok(note) if note.user == watch.user => return Some((Ok(event(&note.kind)), watch)),
+                Ok(note) if note.user == watch.user && note.kind.app().is_none_or(|app| apps.include(app)) => {
+                    return Some((Ok(event(&note.kind)), (watch, apps)))
+                }
                 Ok(_) | Err(RecvError::Lagged(_)) => continue,
                 Err(RecvError::Closed) => return None,
             }

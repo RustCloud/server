@@ -1,8 +1,9 @@
-<!-- The user's own profile, password and ways to log in, storage usage, the access given to apps, shared app data and app passwords. -->
+<!-- The user's own profile, password and ways to log in, storage usage, the access given to apps, shared app data, app passwords and bots. -->
 <script lang="ts">
   import AppAccess from '../components/AppAccess.svelte';
   import AppPasswords from '../components/AppPasswords.svelte';
   import AppShares from '../components/AppShares.svelte';
+  import Bots from '../components/Bots.svelte';
   import LoginMethods from '../components/LoginMethods.svelte';
   import Sessions from '../components/Sessions.svelte';
   import { api, type Usage } from '../lib/api';
@@ -110,6 +111,7 @@
   <AppAccess />
   <AppShares />
   <AppPasswords />
+  <Bots />
 </div>
 
 <style>

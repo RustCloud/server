@@ -30,6 +30,8 @@
 | `INVALID_SCOPES`       | у пароля приложения нет приложений или одно дважды      |
 | `INVALID_PLUGIN`       | архив плагина не подходит — причина в `message`         |
 | `TOO_MANY_APP_PASSWORDS` | больше 50 паролей приложений                          |
+| `INVALID_BOT_NAME`    | имя [бота](bots.md) не заканчивается на `_bot`        |
+| `BOT_ACCOUNT`         | с ботом так нельзя: пароль, права, квота, группа      |
 | `WEAK_PASSWORD`        | пароль слишком простой                                  |
 | `WRONG_PASSWORD`       | неверный текущий пароль при смене                       |
 | `UNKNOWN_PROVIDER`     | нет такого способа входа                                |
@@ -75,6 +77,8 @@
 | `NO_SERVICE_WORKER`   | плагин или его сервис пытается поставить service worker |
 | `PERMISSION_NOT_DECLARED` | приложение не объявило такой доступ в манифесте   |
 | `APP_PASSWORD_SCOPE`  | пароль приложения не открывает это приложение         |
+| `BOT_SCOPE`           | владелец не разрешил боту это приложение              |
+| `TOO_MANY_BOTS`       | ботов уже столько, сколько разрешил администратор     |
 | `PASSWORD_REQUIRED`   | у [публичной ссылки](shares.md#пароль) пароль, а ключа нет или он устарел |
 | `WRONG_LINK_PASSWORD` | неверный пароль публичной ссылки                      |
 | `READ_ONLY_SHARE`     | [общий доступ](sharing.md) только для чтения          |
@@ -88,7 +92,7 @@
 
 `FILE_NOT_FOUND`, `VERSION_NOT_FOUND`, `NO_THUMBNAIL`, `GROUP_NOT_FOUND`, `USER_NOT_FOUND`, `SHARE_NOT_FOUND` (в т.ч. истёкшая ссылка и закрытый
 [общий доступ](app-shares.md)),
-`SETTINGS_NOT_FOUND`, `OIDC_PROVIDER_NOT_FOUND`, `LOGIN_NOT_FOUND`, `SESSION_NOT_FOUND`, `UPLOAD_NOT_FOUND` (в т.ч. брошенная загрузка по частям), `APP_NOT_FOUND` (в т.ч. отключённый плагин), `PLUGIN_NOT_FOUND`, `GRANT_NOT_FOUND` (в т.ч. закончившаяся сессия), `APP_PASSWORD_NOT_FOUND`,
+`SETTINGS_NOT_FOUND`, `OIDC_PROVIDER_NOT_FOUND`, `LOGIN_NOT_FOUND`, `SESSION_NOT_FOUND`, `UPLOAD_NOT_FOUND` (в т.ч. брошенная загрузка по частям), `APP_NOT_FOUND` (в т.ч. отключённый плагин), `PLUGIN_NOT_FOUND`, `GRANT_NOT_FOUND` (в т.ч. закончившаяся сессия), `APP_PASSWORD_NOT_FOUND`, `BOT_NOT_FOUND`,
 `NOT_FOUND` (нет такого API-маршрута).
 
 ## 409 Conflict

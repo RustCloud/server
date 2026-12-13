@@ -14,6 +14,8 @@ export interface User {
   disabled: boolean;
   quota_bytes: number | null;
   created_at: string;
+  /** Of a bot: the id of the user it belongs to. */
+  bot_owner?: string;
 }
 
 export interface FileNode {
@@ -427,6 +429,20 @@ export interface Grant {
 
 export type AppPasswordAccess = 'read' | 'write';
 
+/** A bot of the user (`/api/v1/bots`). */
+export interface Bot {
+  id: string;
+  username: string;
+  display_name: string;
+  /** An administrator switched it off. */
+  disabled: boolean;
+  scopes: { app: string; access: AppPasswordAccess }[];
+  created_at: string;
+  last_used_at: string | null;
+  /** What it keeps in the user's files. */
+  data: { folder_id: string; path: string; size: number } | null;
+}
+
 /** A password for CalDAV and other programs (`/api/v1/app-passwords`). */
 export interface AppPassword {
   id: string;
@@ -629,6 +645,14 @@ export const api = {
   /** The response is the only time the password is shown. */
   createAppPassword: (name: string, scopes: AppPassword['scopes']) =>
     request<AppPassword & { password: string }>('POST', '/api/v1/app-passwords', { name, scopes }),
+  bots: () => request<{ max: number; bots: Bot[] }>('GET', '/api/v1/bots'),
+  /** This response and that of a new token are the only ones that show the token. */
+  createBot: (username: string, scopes: Bot['scopes']) =>
+    request<Omit<Bot, 'data'> & { token: string }>('POST', '/api/v1/bots', { username, scopes }),
+  updateBot: (id: string, update: { display_name?: string; scopes?: Bot['scopes'] }) =>
+    request<Omit<Bot, 'data'>>('PATCH', `/api/v1/bots/${id}`, update),
+  renewBotToken: (id: string) => request<{ token: string }>('POST', `/api/v1/bots/${id}/token`),
+  deleteBot: (id: string, data: 'trash' | 'delete') => request<void>('DELETE', `/api/v1/bots/${id}?data=${data}`),
   revokeAppPassword: (id: string) => request<void>('DELETE', `/api/v1/app-passwords/${id}`),
   appShares: () => request<{ given: AppShare[]; received: AppShare[] }>('GET', '/api/v1/app-shares'),
   shareAppData: (share: { app_id: string; path: string; label: string; username: string; write: boolean }) =>

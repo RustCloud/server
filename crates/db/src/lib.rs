@@ -38,9 +38,9 @@ mod migrations;
 pub mod testing;
 
 pub use entities::{
-    app_grant, app_password, app_share, app_share_unmatched, file_change, file_lock, file_share, file_version, group,
-    group_member, identity, log_entry, node, oidc_provider, plugin_badge, plugin_block, plugin_config, plugin_file,
-    plugin_job, session, share, upload_part, upload_session, user,
+    app_grant, app_password, app_share, app_share_unmatched, bot, file_change, file_lock, file_share, file_version,
+    group, group_member, identity, log_entry, node, oidc_provider, plugin_badge, plugin_block, plugin_config,
+    plugin_file, plugin_job, session, share, upload_part, upload_session, user,
 };
 pub use sea_orm::DatabaseConnection;
 

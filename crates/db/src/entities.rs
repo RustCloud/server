@@ -25,6 +25,9 @@ pub mod user {
         /// Storage limit in bytes; `None` means unlimited.
         pub quota_bytes: Option<i64>,
         pub created_at: DateTimeUtc,
+        /// The user a bot belongs to; `None` for people. What else a bot has
+        /// is in [`super::bot`].
+        pub bot_owner_id: Option<Uuid>,
     }
 
     impl ActiveModelBehavior for ActiveModel {}
@@ -350,6 +353,28 @@ pub mod app_grant {
         pub created_at: DateTimeUtc,
         /// Last sign of life from the client that keeps a session open.
         pub last_seen_at: DateTimeUtc,
+    }
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// What a bot has besides its row in `users`: the token and what it opens.
+pub mod bot {
+    use sea_orm::entity::prelude::*;
+
+    #[sea_orm::model]
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "bots")]
+    pub struct Model {
+        /// The bot's own account.
+        #[sea_orm(primary_key, auto_increment = false)]
+        pub user_id: Uuid,
+        /// SHA-256 of the token; the token itself is shown once.
+        #[sea_orm(unique)]
+        pub token_hash: String,
+        /// The apps it may use: `calendar:write notes:read`.
+        pub scopes: String,
+        pub last_used_at: Option<DateTimeUtc>,
     }
 
     impl ActiveModelBehavior for ActiveModel {}

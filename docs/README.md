@@ -23,6 +23,7 @@ Self-hosted облако для файлов на Rust. Обзор и быстр
 - [Приложения](api/apps.md) — `/api/v1/apps`, манифесты
 - [Доступ приложений](api/grants.md) — `/api/v1/grants`
 - [Пароли приложений](api/app-passwords.md) — `/api/v1/app-passwords`, вход CalDAV-клиентов
+- [Боты](api/bots.md) — `/api/v1/bots`, токены программ с собственным аккаунтом
 - [Общие данные приложений](api/app-shares.md) — `/api/v1/app-shares`, общие календари
 - [Администрирование](api/admin.md) — настройки, хранилище, журнал
 - [Коды ошибок](api/errors.md)

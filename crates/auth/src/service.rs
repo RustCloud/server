@@ -16,6 +16,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::access::{is_access_token, AccessTokens};
+use crate::bots::is_bot_name;
 use crate::devices::{Codes, DEVICE};
 use crate::limiter::AttemptLimiter;
 use crate::provider::{CredentialProvider, Identity, PasswordProvider};
@@ -46,6 +47,16 @@ pub struct User {
     pub disabled: bool,
     pub quota_bytes: Option<i64>,
     pub created_at: DateTime<Utc>,
+    /// The user a bot belongs to; `None` for people.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot_owner: Option<Uuid>,
+}
+
+impl User {
+    /// Whose reach and limits count: a bot's owner, or the user.
+    pub fn principal(&self) -> Uuid {
+        self.bot_owner.unwrap_or(self.id)
+    }
 }
 
 impl From<user::Model> for User {
@@ -60,6 +71,7 @@ impl From<user::Model> for User {
             disabled: row.disabled,
             quota_bytes: row.quota_bytes,
             created_at: row.created_at,
+            bot_owner: row.bot_owner_id,
         }
     }
 }
@@ -82,7 +94,7 @@ pub struct ProfileUpdate {
 }
 
 /// Changes an administrator may make to an account. Missing fields stay as they are.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct AccountUpdate {
     pub display_name: Option<String>,
     pub is_admin: Option<bool>,
@@ -204,6 +216,9 @@ impl Auth {
     /// the email vouches for it.
     async fn insert_account(&self, account: NewAccount, is_admin: bool, email_verified: bool) -> Result<User> {
         let username = validate::username(&account.username)?;
+        if is_bot_name(&username) {
+            return Err(Error::bad_request("INVALID_USERNAME", "Names that end with _bot are for bots"));
+        }
         validate::password(&account.password)?;
         let display_name = clean_display_name(account.display_name.as_deref())?.unwrap_or_else(|| username.clone());
         let email = clean_email(account.email.as_deref())?;
@@ -219,6 +234,7 @@ impl Auth {
             disabled: Set(false),
             quota_bytes: Set(self.settings.read(AccountSettings::default_quota_bytes)),
             created_at: Set(Utc::now()),
+            bot_owner_id: Set(None),
         }
         .insert(&txn)
         .await
@@ -392,12 +408,13 @@ impl Auth {
         Ok(())
     }
 
+    /// An account by id. A bot is disabled with its owner.
     pub async fn find_user(&self, user_id: Uuid) -> Result<User> {
-        user::Entity::find_by_id(user_id)
-            .one(&self.db)
-            .await?
-            .map(User::from)
-            .ok_or_else(|| Error::not_found("USER_NOT_FOUND", "User not found"))
+        let mut user = User::from(self.find_row(user_id).await?);
+        if let Some(owner_id) = user.bot_owner {
+            user.disabled |= self.find_row(owner_id).await?.disabled;
+        }
+        Ok(user)
     }
 
     pub async fn update_profile(&self, user_id: Uuid, update: ProfileUpdate) -> Result<User> {
@@ -467,6 +484,11 @@ impl Auth {
     /// themselves, so the server never loses its last way in by accident.
     pub async fn update_account(&self, actor: &User, user_id: Uuid, update: AccountUpdate) -> Result<User> {
         let current = self.find_row(user_id).await?;
+        // A bot has no login, rights or storage an administrator could set.
+        let only_disabled = AccountUpdate { disabled: update.disabled, ..Default::default() };
+        if current.bot_owner_id.is_some() && update != only_disabled {
+            return Err(Error::bad_request("BOT_ACCOUNT", "A bot can only be disabled or enabled"));
+        }
         let is_self = actor.id == user_id;
         if is_self && (update.disabled == Some(true) || update.is_admin == Some(false)) {
             return Err(Error::bad_request("CANNOT_CHANGE_SELF", "You cannot disable or demote your own account"));
@@ -530,14 +552,17 @@ impl Auth {
     }
 
     /// Deletes another user's account with everything that hangs on it in
-    /// the database (files, sessions, passwords, shares…). Their blobs are
+    /// the database (files, sessions, passwords, shares…) and their bots. Their blobs are
     /// the caller's: see `Files::account_blobs`.
     pub async fn delete_account(&self, actor: &User, user_id: Uuid) -> Result<()> {
         if actor.id == user_id {
             return Err(Error::bad_request("CANNOT_CHANGE_SELF", "You cannot delete your own account"));
         }
         let row = self.find_row(user_id).await?;
-        user::Entity::delete_by_id(user_id).exec(&self.db).await?;
+        let txn = self.db.begin().await?;
+        user::Entity::delete_many().filter(user::Column::BotOwnerId.eq(user_id)).exec(&txn).await?;
+        user::Entity::delete_by_id(user_id).exec(&txn).await?;
+        txn.commit().await?;
         audit!("account.delete", account = row.username, "account deleted with its files");
         Ok(())
     }

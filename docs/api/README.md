@@ -13,6 +13,7 @@ JSON API под `/api/v1`. Маршруты собирает [server/src/lib.rs]
 | [Приложения](apps.md)          | `/apps`                                           |
 | [Доступ приложений](grants.md) | `/grants`                                         |
 | [Пароли приложений](app-passwords.md) | `/app-passwords`                          |
+| [Боты](bots.md)                | `/bots`                                           |
 | [Общие данные приложений](app-shares.md) | `/app-shares`                          |
 | [Администрирование](admin.md)  | `/admin/settings`, `/admin/storage`, `/admin/journal` |
 | Служебное                      | `GET /api/v1/info`, `GET /health`                 |
@@ -27,7 +28,7 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/api/v1/files/root
 
 Клиентские приложения получают короткоживущий access-токен через браузер — см.
 [Вход приложений](auth.md#вход-приложений). Браузер вместо этого получает HttpOnly-cookie `rustcloud_session`. Программы вроде CalDAV-клиентов
-входят в плагины и в [WebDAV](webdav.md) по Basic с [паролем приложения](app-passwords.md).
+входят в плагины и в [WebDAV](webdav.md) по Basic с [паролем приложения](app-passwords.md), а [боты](bots.md) — с постоянным токеном.
 
 ## CSRF
 

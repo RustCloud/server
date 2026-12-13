@@ -4,8 +4,8 @@ wit_bindgen::generate!({ path: "../../../../plugin-api/wit", world: "app-with-jo
 
 use rustcloud::app::jobs::NewJob;
 use rustcloud::app::{
-    appdata, files, http, jobs, limits, links, log, notify, proxy, settings, shares, storage, tokens, use_ffmpeg,
-    use_onnx,
+    accounts, appdata, files, http, jobs, limits, links, log, notify, proxy, settings, shares, storage, tokens,
+    use_ffmpeg, use_onnx,
 };
 
 struct Echo;
@@ -255,6 +255,8 @@ impl Guest for Echo {
                 Ok(data) => text(200, String::from_utf8_lossy(&data)),
                 Err(err) => text(404, format!("{err:?}")),
             },
+            // Whether the account of the query (an id) is a bot.
+            "/is-bot" => text(200, format!("{:?}", accounts::is_bot(&request.query))),
             // Rings the users of the query (`alice,bob`) about a call `r1`; `/cancel` ends it.
             "/ring" => {
                 let to: Vec<String> = request.query.split(',').map(str::to_owned).collect();

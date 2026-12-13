@@ -16,6 +16,7 @@ use sea_orm::{
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::bots::is_bot_name;
 use crate::provider::{Identity, PasswordProvider};
 use crate::service::{clean_display_name, clean_email, Auth, NewSession, User};
 
@@ -183,6 +184,7 @@ impl Auth {
             disabled: Set(false),
             quota_bytes: Set(self.settings.read(crate::AccountSettings::default_quota_bytes)),
             created_at: Set(Utc::now()),
+            bot_owner_id: Set(None),
         }
         .insert(&txn)
         .await?;
@@ -273,7 +275,8 @@ pub(crate) fn username_from(text: &str) -> Option<String> {
     }
     let name: String = name.trim_matches(|c: char| !c.is_ascii_alphanumeric()).chars().take(27).collect();
     let name = name.trim_end_matches(|c: char| !c.is_ascii_alphanumeric()).to_owned();
-    validate::username(&name).ok()
+    // Names of bots are not for people.
+    validate::username(&name).ok().filter(|name| !is_bot_name(name))
 }
 
 #[cfg(test)]
@@ -287,6 +290,7 @@ mod tests {
         assert_eq!(username_from("Иван Петров").as_deref(), None, "nothing valid is left");
         assert_eq!(username_from("Anna Maria O'Neil").as_deref(), Some("anna-maria-o-neil"));
         assert_eq!(username_from("__x__").as_deref(), None, "too short");
+        assert_eq!(username_from("helper_bot").as_deref(), None, "bots only");
         assert_eq!(username_from(&"a".repeat(40)).map(|n| n.len()), Some(27));
     }
 }

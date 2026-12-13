@@ -14,6 +14,8 @@
   let password = $state('');
   let isAdmin = $state(false);
 
+  const ownerName = (id: string) => users.find((user) => user.id === id)?.username ?? id;
+
   async function refresh() {
     try {
       users = await api.users();
@@ -57,7 +59,10 @@
   }
 
   async function remove(user: User) {
-    if (prompt(t.deleteAccountConfirm(user.username))?.trim().toLowerCase() !== user.username) return;
+    const confirmed = user.bot_owner
+      ? confirm(t.deleteBotConfirm(user.username))
+      : prompt(t.deleteAccountConfirm(user.username))?.trim().toLowerCase() === user.username;
+    if (!confirmed) return;
     try {
       await api.deleteUser(user.id);
       error = '';
@@ -90,10 +95,10 @@
       {#each users as user (user.id)}
         {@const isSelf = user.id === session.user?.id}
         <tr>
-          <td>{user.username}{#if isSelf}<span class="muted small"> ({t.you})</span>{/if}</td>
+          <td>{user.username}{#if isSelf}<span class="muted small"> ({t.you})</span>{/if}{#if user.bot_owner}<span class="muted small"> ({t.botOf(ownerName(user.bot_owner))})</span>{/if}</td>
           <td>{user.display_name}</td>
           <td>
-            <div class="inline">
+            {#if !user.bot_owner}<div class="inline">
               <input
                 class="email"
                 type="email"
@@ -111,13 +116,13 @@
                   onclick={() => update(user, { email: user.email ?? '' })}>{t.confirmEmail}</button
                 >
               {/if}
-            </div>
+            </div>{/if}
           </td>
           <td>
             <input
               type="checkbox"
               checked={user.is_admin}
-              disabled={isSelf}
+              disabled={isSelf || !!user.bot_owner}
               onchange={(e) => update(user, { is_admin: e.currentTarget.checked })}
               aria-label={t.isAdmin}
             />
@@ -132,7 +137,7 @@
             />
           </td>
           <td>
-            <input
+            {#if !user.bot_owner}<input
               class="quota"
               type="number"
               min="0"
@@ -140,12 +145,12 @@
               value={user.quota_bytes === null ? '' : Math.round(user.quota_bytes / MIB)}
               onchange={(e) => setQuota(user, e.currentTarget.value)}
               aria-label={t.quotaMib}
-            />
+            />{/if}
           </td>
           <td class="muted small">{formatDate(user.created_at, locale)}</td>
           <td>
             <div class="actions">
-              <button type="button" class="small" onclick={() => resetPassword(user)}>{t.resetPassword}</button>
+              {#if !user.bot_owner}<button type="button" class="small" onclick={() => resetPassword(user)}>{t.resetPassword}</button>{/if}
               {#if !isSelf}
                 <button type="button" class="small danger" onclick={() => remove(user)}>{t.deleteAccount}</button>
               {/if}

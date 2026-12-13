@@ -18,7 +18,7 @@ use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode,
 use axum::response::{IntoResponse, Response as HttpResponse};
 use axum::routing::any;
 use axum::Router;
-use rustcloud_auth::{basic_credentials, from_a_web_page, Access, CurrentUser};
+use rustcloud_auth::{basic_credentials, from_a_web_page, is_bot_token, Access, CurrentUser};
 use rustcloud_core::{audit, ClientInfo, Error, Result};
 use rustcloud_files::{Files, Locking};
 use rustcloud_plugin_api::Images;
@@ -172,8 +172,12 @@ async fn forward(
     let webhook = state.plugins.get(id).is_some_and(|app| app.webhooks.iter().any(|hook| hook[1..] == path));
     let foreign = authorization.filter(|value| webhook && !credential_of_this_server(value)).map(str::to_owned);
     let token = token_of(parts.uri.query(), authorization);
+    // Only as a header: addresses end up in logs.
+    let bot_token = authorization.and_then(bot_token).map(str::to_owned);
     let services = if webhook {
         None
+    } else if let Some(token) = bot_token {
+        Some(bot_services(state, client, id, &parts.method, &token).await?)
     } else if let Some(token) = token {
         match token_services(state, id, &token).await? {
             Some(services) => Some(services),
@@ -318,6 +322,37 @@ async fn app_password_services(
         Some(access) => access == Access::Read,
     };
     Ok(Some(services_for(&state.files, &state.jobs, &state.links, found.user, None, id, read_only)))
+}
+
+/// The bot token of an `Authorization` header, if that is what it holds.
+pub(crate) fn bot_token(authorization: &str) -> Option<&str> {
+    let (scheme, token) = authorization.split_once(' ')?;
+    (scheme.eq_ignore_ascii_case("bearer") && is_bot_token(token.trim())).then(|| token.trim())
+}
+
+/// The caller of a request with a bot's token: the bot itself, in the apps
+/// its owner chose for it.
+async fn bot_services(
+    state: &AppState,
+    client: ClientInfo,
+    id: &str,
+    method: &Method,
+    token: &str,
+) -> Result<ServicesFor> {
+    let found = state
+        .auth
+        .bot_by_token(token, client.ip)
+        .await?
+        .ok_or_else(|| Error::unauthorized("The bot's token is not valid"))?;
+    tracing::Span::current().record("user", found.user.username.as_str());
+    let read_only = match found.access(id) {
+        None => return Err(Error::forbidden("This bot may not use this app").with_code("BOT_SCOPE")),
+        Some(Access::Read) if !reads_only(method) => {
+            return Err(Error::forbidden("This bot may only read in this app").with_code("READ_ONLY"))
+        }
+        Some(access) => access == Access::Read,
+    };
+    Ok(services_for(&state.files, &state.jobs, &state.links, found.user, None, id, read_only))
 }
 
 /// The user an app works for, with what the server does for it on the
@@ -820,6 +855,13 @@ impl UserServices for ServicesFor {
 
     async fn jobs_blocked(&self) -> Result<Vec<String>> {
         Ok(self.jobs.blocked(&self.app_id, self.user.id).await?.iter().map(Uuid::to_string).collect())
+    }
+
+    async fn is_bot(&self, user_id: &str) -> Result<bool> {
+        match Uuid::parse_str(user_id) {
+            Ok(id) => self.jobs.is_bot(id).await,
+            Err(_) => Ok(false),
+        }
     }
 
     async fn shares_unshare(&self, share_id: &str) -> Result<()> {

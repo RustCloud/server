@@ -20,6 +20,7 @@
 
 mod access;
 mod app_passwords;
+mod bots;
 mod devices;
 mod external;
 mod groups;
@@ -33,6 +34,7 @@ mod settings;
 use service::IP_FAILURE_FACTOR;
 
 pub use app_passwords::{Access, AppPassword, AppPasswordUser, CreatedAppPassword, NewAppPassword, Scope};
+pub use bots::{is_bot_token, Bot, BotUpdate, BotUser, BotWithToken, NewBot, BOT_SUFFIX, BOT_TOKEN_PREFIX};
 pub use devices::{check_redirect_uri, AuthorizeRequest, DeviceTokens, SessionInfo, REFRESH_DAYS};
 pub use external::{ExternalLogin, LinkedLogin};
 pub use groups::{Group, GroupName, Member};

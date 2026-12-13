@@ -18,6 +18,7 @@ async fn insert_user(db: &sea_orm::DatabaseConnection, username: &str) -> user::
         disabled: Set(false),
         quota_bytes: Set(None),
         created_at: Set(Utc::now()),
+        bot_owner_id: Set(None),
     }
     .insert(db)
     .await
@@ -59,6 +60,7 @@ async fn usernames_are_unique() {
         disabled: Set(false),
         quota_bytes: Set(None),
         created_at: Set(Utc::now()),
+        bot_owner_id: Set(None),
     };
     assert!(duplicate.insert(&db.conn).await.is_err());
 }

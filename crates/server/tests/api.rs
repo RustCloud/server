@@ -1033,6 +1033,208 @@ async fn app_passwords_let_programs_into_their_apps_only() {
     assert_eq!(app.get("/app/echo/hello", As::Basic("alice", &read)).await.status, StatusCode::UNAUTHORIZED);
 }
 
+/// An echo app whose users may add `mail` jobs for each other.
+async fn app_with_mail() -> TestApp {
+    let manifest = format!("{}deliver = [\"mail\"]\n[[jobs]]\nkind = \"mail\"\n", echo_manifest_toml());
+    TestApp::with_wasm_apps(|apps| {
+        std::fs::create_dir_all(apps.join("echo")).unwrap();
+        std::fs::write(apps.join("echo/manifest.toml"), &manifest).unwrap();
+        std::fs::write(apps.join("echo/app.wasm"), echo_wasm()).unwrap();
+    })
+    .await
+}
+
+impl TestApp {
+    /// Creates a bot of the user and returns its id and token.
+    async fn bot(&self, owner: &str, username: &str, scopes: Value) -> (String, String) {
+        let body = json!({ "username": username, "scopes": scopes });
+        let reply = self.json(Method::POST, "/api/v1/bots", As::Browser(owner), body).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.text());
+        let reply = reply.json();
+        (reply["id"].as_str().unwrap().to_owned(), reply["token"].as_str().unwrap().to_owned())
+    }
+
+    async fn post(&self, uri: &str, who: As<'_>, body: &'static str) -> Reply {
+        self.send(Method::POST, uri, who, Body::from(body), &[]).await
+    }
+
+    /// The mail `name` the echo app keeps for a user, once it is there.
+    async fn mail(&self, who: As<'_>, name: &str) -> String {
+        for _ in 0..WAIT_ROUNDS {
+            let reply = self.get(&format!("/app/echo/mail?{name}"), who).await;
+            if reply.status == StatusCode::OK {
+                return reply.text();
+            }
+            tokio::time::sleep(WAIT_ROUND).await;
+        }
+        "nothing came".to_owned()
+    }
+}
+
+#[tokio::test]
+async fn a_bots_token_opens_only_the_apps_its_owner_chose() {
+    let app = TestApp::with_echo_app().await;
+    let alice = app.register("alice").await;
+    let unknown = json!({ "username": "x_bot", "scopes": [{ "app": "nope", "access": "read" }] });
+    let unknown = app.json(Method::POST, "/api/v1/bots", As::Browser(&alice), unknown).await;
+    assert_eq!(unknown.json()["error"]["code"], "APP_NOT_FOUND");
+    let (id, token) = app.bot(&alice, "helper_bot", json!([])).await;
+    let bot = As::Token(&token);
+
+    // A new bot may do nothing.
+    assert_eq!(app.get("/app/echo/hello", bot).await.json()["error"]["code"], "BOT_SCOPE");
+    let allow = |access: &str| {
+        let body = json!({ "scopes": [{ "app": "echo", "access": access }] });
+        let (app, alice, uri) = (&app, &alice, format!("/api/v1/bots/{id}"));
+        async move { app.json(Method::PATCH, &uri, As::Browser(alice), body).await.status }
+    };
+    assert_eq!(allow("read").await, StatusCode::OK);
+    assert_eq!(app.get("/app/echo/hello", bot).await.text(), "Hello, helper_bot!");
+    assert_eq!(app.post("/app/echo/remember", bot, "x").await.json()["error"]["code"], "READ_ONLY");
+    assert_eq!(allow("write").await, StatusCode::OK);
+    assert_eq!(app.post("/app/echo/remember", bot, "x").await.text(), "saved");
+
+    // Neither the API (not even its own bots), nor the files over WebDAV.
+    for uri in ["/api/v1/auth/me", "/api/v1/files/root", "/api/v1/bots", "/api/v1/admin/users", "/dav/"] {
+        assert_eq!(app.get(uri, bot).await.status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    // Not in an address, which ends up in logs: there it says nothing of who asks.
+    let in_address = app.get(&format!("/app/echo/hello?access_token={token}"), As::Anonymous).await;
+    assert_eq!(in_address.text(), "Hello, guest!");
+
+    // A new token ends the old one at once.
+    let renewed = app.post(&format!("/api/v1/bots/{id}/token"), As::Browser(&alice), "").await.json();
+    assert_eq!(app.get("/app/echo/hello", bot).await.status, StatusCode::UNAUTHORIZED);
+    let token = renewed["token"].as_str().unwrap();
+    assert_eq!(app.get("/app/echo/hello", As::Token(token)).await.text(), "Hello, helper_bot!");
+    let listed = app.get("/api/v1/bots", As::Browser(&alice)).await;
+    assert!(!listed.text().contains("rcbot_"), "the token is shown only once");
+}
+
+#[tokio::test]
+async fn a_bots_data_lies_apart_in_its_owners_files() {
+    let app = TestApp::with_echo_app().await;
+    let alice = app.register("alice").await;
+    let write = json!([{ "app": "echo", "access": "write" }]);
+    let (id, token) = app.bot(&alice, "helper_bot", write.clone()).await;
+    let bot = As::Token(&token);
+    let user = As::Browser(&alice);
+
+    // Each has their own AppData: nobody reads or overwrites the other's.
+    assert_eq!(app.post("/app/echo/remember", user, "of alice").await.text(), "saved");
+    assert_eq!(app.post("/app/echo/remember", bot, "of the bot").await.text(), "saved");
+    let root = app.root_id(&alice).await;
+    let child = |folder: String, name: &'static str| {
+        let app = &app;
+        async move {
+            let nodes = app.get(&format!("/api/v1/files/{folder}/children"), user).await.json();
+            let node = nodes.as_array().unwrap().iter().find(|n| n["name"] == name).cloned();
+            node.map(|n| n["id"].as_str().unwrap().to_owned())
+        }
+    };
+    let appdata = child(root.clone(), ".appdata").await.unwrap();
+    assert!(child(appdata.clone(), "echo").await.is_some());
+    let bots = child(appdata, "bots").await.unwrap();
+    let folder = child(bots.clone(), "helper_bot").await.unwrap();
+    assert!(child(folder.clone(), "echo").await.is_some());
+
+    // Alice gave the app a folder; her bot doesn't get it with that.
+    let photos = app
+        .json(Method::POST, &format!("/api/v1/files/{root}/folders"), user, json!({ "name": "Photos" }))
+        .await
+        .json();
+    let file = app.upload(&alice, photos["id"].as_str().unwrap(), "a.txt", "secret").await;
+    let grant = json!({ "app_id": "echo", "node_id": photos["id"], "write": true, "kind": "standing" });
+    assert_eq!(app.json(Method::POST, "/api/v1/grants", user, grant).await.status, StatusCode::CREATED);
+    let uri = format!("/app/echo/range?{}:0:6", file["id"].as_str().unwrap());
+    assert_eq!(app.get(&uri, user).await.text(), "secret");
+    let refused = app.get(&uri, bot).await;
+    assert!(refused.status == StatusCode::INTERNAL_SERVER_ERROR && !refused.text().contains("secret"));
+    let uri = format!("/app/echo/send?file:{}", file["id"].as_str().unwrap());
+    assert_ne!(app.get(&uri, bot).await.text(), "secret");
+
+    // The list says how much it keeps and where; deleting asks what to do with it.
+    let listed = app.get("/api/v1/bots", user).await.json();
+    assert_eq!(listed["bots"][0]["data"]["path"], ".appdata/bots/helper_bot");
+    assert_eq!(listed["bots"][0]["data"]["folder_id"], folder);
+    assert!(listed["bots"][0]["data"]["size"].as_i64().unwrap() > 0);
+    let delete = |id: String, query: &'static str| {
+        let (app, uri) = (&app, format!("/api/v1/bots/{id}{query}"));
+        async move { app.send(Method::DELETE, &uri, user, Body::empty(), &[]).await.status }
+    };
+    assert_eq!(delete(id.clone(), "").await, StatusCode::BAD_REQUEST);
+    assert_eq!(delete(id, "?data=trash").await, StatusCode::NO_CONTENT);
+    assert_eq!(app.get("/app/echo/hello", bot).await.status, StatusCode::UNAUTHORIZED);
+    assert!(child(bots.clone(), "helper_bot").await.is_none());
+    let trash = app.get("/api/v1/files/trash", user).await.json()["id"].as_str().unwrap().to_owned();
+    assert!(child(trash.clone(), "helper_bot").await.is_some());
+
+    let (id, token) = app.bot(&alice, "other_bot", write).await;
+    assert_eq!(app.post("/app/echo/remember", As::Token(&token), "x").await.text(), "saved");
+    assert_eq!(delete(id, "?data=delete").await, StatusCode::NO_CONTENT);
+    assert!(child(bots, "other_bot").await.is_none());
+    assert!(child(trash, "other_bot").await.is_none(), "for good");
+}
+
+#[tokio::test]
+async fn bots_reach_whom_their_owner_reaches() {
+    let app = app_with_mail().await;
+    let admin = app.register("admin").await;
+    let alice = app.register("alice").await;
+    let bob = app.register("bob").await;
+    let carol = app.register("carol").await;
+    let id_of = |reply: Reply| reply.json()["id"].as_str().unwrap().to_owned();
+    let alice_id = id_of(app.get("/api/v1/auth/me", As::Browser(&alice)).await);
+    let bob_id = id_of(app.get("/api/v1/auth/me", As::Browser(&bob)).await);
+    let group = app.json(Method::POST, "/api/v1/admin/groups", As::Browser(&admin), json!({ "name": "Team" })).await;
+    let group = id_of(group);
+    for member in [&alice_id, &bob_id] {
+        let uri = format!("/api/v1/admin/groups/{group}/members/{member}");
+        app.send(Method::PUT, &uri, As::Browser(&admin), Body::empty(), &[]).await;
+    }
+    let write = json!([{ "app": "echo", "access": "write" }]);
+    let (bot_id, token) = app.bot(&alice, "helper_bot", write).await;
+    let (_, idle) = app.bot(&alice, "idle_bot", json!([])).await;
+    let bot = As::Token(&token);
+    let progress = |who: String| {
+        let app = &app;
+        async move { app.get("/app/echo/progress", As::Browser(&who)).await.text() }
+    };
+
+    // Through alice's group to bob and to alice herself, not to carol.
+    assert_eq!(app.post("/app/echo/send-to?bob,alice,carol", bot, "hi").await.text(), "sent");
+    assert!(app.mail(As::Browser(&bob), "helper_bot-m1").await.starts_with("hi"));
+    assert!(app.mail(As::Browser(&alice), "helper_bot-m1").await.starts_with("hi"));
+    assert_eq!(progress(carol.clone()).await, "");
+
+    // Who reaches alice reaches her bot, which hears of it with its token.
+    let request = Request::get("/api/v1/apps/events").header(header::AUTHORIZATION, format!("Bearer {token}"));
+    let response = app.router.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let events = Events(tokio::sync::Mutex::new((response.into_body(), String::new())));
+    app.post("/app/echo/send-to?helper_bot", As::Browser(&carol), "no").await;
+    app.post("/app/echo/send-to?helper_bot,idle_bot", As::Browser(&bob), "hello").await;
+    assert_eq!(events.next("changed").await, json!({ "app": "echo" }));
+    assert!(app.mail(bot, "bob-m1").await.starts_with("hello"));
+    assert_eq!(app.get("/app/echo/mail?carol-m1", bot).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(app.get("/app/echo/hello", As::Token(&idle)).await.json()["error"]["code"], "BOT_SCOPE");
+
+    // Apps can tell a bot from a person.
+    let is_bot = |id: String| {
+        let (app, bob) = (&app, &bob);
+        async move { app.get(&format!("/app/echo/is-bot?{id}"), As::Browser(bob)).await.text() }
+    };
+    assert_eq!(is_bot(bot_id).await, "Ok(true)");
+    assert_eq!(is_bot(alice_id.clone()).await, "Ok(false)");
+    assert_eq!(is_bot("nobody".into()).await, "Ok(false)");
+
+    // Blocking alice stops her bots too.
+    app.post(&format!("/app/echo/block?{alice_id}"), As::Browser(&bob), "").await;
+    assert_eq!(app.post("/app/echo/send-to?bob", bot, "again").await.text(), "sent");
+    assert_eq!(progress(bob.clone()).await, "");
+    assert!(app.mail(As::Browser(&bob), "helper_bot-m1").await.starts_with("hi"), "nothing new came");
+}
+
 #[tokio::test]
 async fn notes_are_markdown_files_in_the_folder_the_user_gave() {
     let app = TestApp::with_wasm_apps(|apps| install_shipped(apps, "notes")).await;

@@ -237,7 +237,8 @@ impl Files {
     /// of the quota, and the free space on the disk past its reserve.
     /// `None`: nothing limits it.
     pub async fn upload_room(&self, user: &User) -> Result<Option<u64>> {
-        let quota = self.remaining_quota(user).await?.map(|left| u64::try_from(left).unwrap_or(0));
+        let payer = self.data_owner(user).await?;
+        let quota = self.remaining_quota(&payer).await?.map(|left| u64::try_from(left).unwrap_or(0));
         let limits = [self.max_upload_bytes(), quota, self.disk_room().await?];
         Ok(limits.into_iter().flatten().min())
     }
@@ -250,6 +251,9 @@ impl Files {
 
     /// The user's root folder, created on first use.
     pub async fn root(&self, user: &User) -> Result<Node> {
+        if user.bot_owner.is_some() {
+            return Err(Error::forbidden("A bot has no files of its own").with_code("BOT_ACCOUNT"));
+        }
         if let Some(root) = self.find_root(user.id).await? {
             return Ok(root.into());
         }
