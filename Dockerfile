@@ -16,7 +16,7 @@ COPY web/ ./
 RUN npm run build
 
 # 2. Server (static musl binary; the UI from stage 1 is embedded at compile time)
-FROM clux/muslrust:stable@sha256:12e02bbe193e3bd9255f9b5a9312f0039a0c79b9e015cf5e81eeab83a1eb8e0f AS server
+FROM clux/muslrust:stable@sha256:a9894a1f8bd8ea21c85530ca97c0502cec6abfce20a40ecfdc40fb6ca1e27b67 AS server
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
@@ -28,7 +28,7 @@ RUN cargo build --release --locked -p rustcloud-server \
  && cp target/x86_64-unknown-linux-musl/release/rustcloud /rustcloud
 
 # 3. Apps shipped with the server (WebAssembly components, see apps/)
-FROM clux/muslrust:stable@sha256:12e02bbe193e3bd9255f9b5a9312f0039a0c79b9e015cf5e81eeab83a1eb8e0f AS apps
+FROM clux/muslrust:stable@sha256:a9894a1f8bd8ea21c85530ca97c0502cec6abfce20a40ecfdc40fb6ca1e27b67 AS apps
 RUN rustup target add wasm32-wasip2
 WORKDIR /src
 COPY crates/plugin-api/wit crates/plugin-api/wit
